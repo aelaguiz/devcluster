@@ -18,10 +18,11 @@ A primary checkout is the working copy a project's live work runs from, and the 
 | Where | What it is |
 | --- | --- |
 | A task checkout's `build/`, `.dart_tool/`, `ios/Pods/`, `target/`, `node_modules/`, `.venv/` | These go with the checkout. In a checkout that stays, see [checkouts.md](checkouts.md) on build output. |
-| `~/Library/Developer/Xcode/DerivedData/` (Mac) | Xcode build output. Clear it when no Xcode build or device run is using it. |
-| `~/Library/Caches/go-build/`, `~/.cache/go-build`, `~/.gradle/caches/`, `~/.npm/_cacache/`, `~/Library/Caches/Homebrew/`, `~/Library/Caches/CocoaPods/`, `~/.cargo/registry` | Download and build caches. Use the tool's own cleaner (`go clean -cache`, `brew cleanup -s`) when no build is running. CI refills its caches within the hour, so clearing them on a busy CI machine gains little. |
+| `~/Library/Developer/Xcode/DerivedData/` (Mac) | Xcode build output. Clear whole project subfolders not open in `lsof` or written recently; leave an active build's subfolder alone rather than skipping `DerivedData` forever. |
+| `~/Library/Caches/go-build/`, `~/.cache/go-build`, `~/.gradle/caches/`, `~/.npm/_cacache/`, `~/Library/Caches/Homebrew/`, `~/Library/Caches/CocoaPods/`, `~/.cargo/registry` | Download and build caches. Use the tool's own cleaner (`go clean -cache`, `brew cleanup -s`) when no build is running. When a daemon or build stays up all day, prune old unopened leaf entries inside the cache (such as old Gradle `transforms/` or stale build buckets older than a day or two with zero `lsof` hits) while keeping the parent folder and fresh/open entries intact. CI refills hot caches within the hour, so clearing entries written today on a busy CI box gains little. |
 | `~/.cache/uv/` | Python environments and wheels. Tools may start straight from it all day. `uv cache prune` waits while any uv process runs, and often frees little, so check before counting on it. |
 | Docker images and build cache | `docker system df` shows them. `docker image prune` and `docker builder prune` clear what no container uses. Volumes hold databases and stay with whatever owns them. |
+| Primary checkouts' `.git/objects/pack/` | When `gc.auto=0` is set (common on shared or speed-tuned clones) or partial clones accumulate hundreds of duplicate `.promisor` packfiles, `.git/objects/pack` can grow to tens of gigabytes. Once you have freed enough disk space to hold the compacted pack (roughly a third of the bloated pack size), run `git -C "$repo" repack -A -d -q`. That repacks promisor packs into one separate `.promisor` pack (preserving partial-clone state) and leaves unreachable objects loose instead of deleting anything an active session has in flight. Avoid `--geometric` (breaks on older Apple Git partial clones) and `git gc --prune=now` (unsafe beside concurrent Git writers). |
 
 ## Devices and VMs
 
@@ -31,12 +32,13 @@ A primary checkout is the working copy a project's live work runs from, and the 
 
 ## Agent and tool state
 
-- **Agent session history** (`~/.codex/sessions`, Claude's `projects` folders) is what people read to see what past sessions did. How long to keep it is the owner's call, and it is not this cleanup's job.
+- **Agent session history and logs.** Closed transcripts and tool logs (such as Codex `sessions/` and `archived_sessions/`, Claude `projects/`, `file-history/`, `debug/`, `paste-cache/`, and agent-manager session logs) accumulate tens of gigabytes on busy machines. Prune closed files and dated folders older than the retention window in the cluster notes (around a week when set) that nothing in `lsof` holds open. Leave open session files, credentials, auth, configuration, skills and live SQLite databases untouched while their tool runs (a tool's own database compactor handles SQLite compaction when the tool is stopped).
 - **Credential backups.** Timestamped backup copies of an agent manager's credential files, older than a week, can go. Never read their contents.
-- **Browsers.** Caches under `~/Library/Caches/<browser>` or `~/.cache/<browser>` can go while that browser isn't running. Profiles hold logins and stay.
+- **Browsers.** Caches under `~/Library/Caches/<browser>` or `~/.cache/<browser>` can go while that browser isn't running. When a headless or shared browser stays running continuously, prune stale cache entries, old replays and old screenshots inside its data and cache directories that nothing in `lsof` holds open, keeping the parent folders intact. Profiles hold logins and stay.
 - **Logs.** A text log over 128 MiB that a process appends to can be cut to its last 4 MiB in place, keeping the file: `tail -c 4194304 "$f" > "$f.tail" && cat "$f.tail" > "$f" && rm "$f.tail"`. Rotated logs older than a week can go. A writer that rewrites its log needs its own rotation.
-- **Trash.** A desktop trash folder on a data drive (`.Trash-1000`) holds nothing in use.
-- **This cleanup's own records** under `~/.devcluster/state/cleanup/` are pruned by the engine. Older cleanup records elsewhere, from before devcluster ran the cleanup, can go once they are two weeks old.
+- **Local backup dumps.** Local database or service backup folders often pile up uncompressed hourly dumps or legacy-named snapshots even when daily or remote backups already cover them. Trim excess hourly dumps and stale legacy-named files to the retention described in the cluster notes.
+- **Trash.** A desktop trash folder on a data drive (`.Trash-1000`) or on macOS (`~/.Trash`) holds nothing in use. Clear `~/.Trash` through `devcluster cleanup rm` on its entries when readable; if macOS privacy controls (`Operation not permitted`) block a background cleanup run from reading or clearing `~/.Trash`, report that explicitly in `problems` rather than ignoring it.
+- **This cleanup's own records** under `~/.devcluster/state/cleanup/` are pruned by the engine according to `keep_days`. Never store `salvage.git` or `records.git` inside run folders or bump folder mtimes to evade pruning; remove leftover salvage archives inside older run folders once they are no longer on the keep list. Older cleanup records elsewhere, from before devcluster ran the cleanup, can go once they are two weeks old.
 
 ## Models and data drives
 

@@ -112,6 +112,7 @@ def _run(layout, config, machine, command, folder, dry_run):
     run_dir = _new_run(folder, started)
     volumes = measure(_volumes(config, machine))
     entries = [e for e in config.keep if e["machine"] == machine and e["until"] >= _today()]
+    kept = [canonical(p) for p in kept_paths(config.keep, machine, _today())]
     (run_dir / "keep.txt").write_text("".join(f"{p}\n" for p in kept_paths(config.keep, machine, _today())))
     (run_dir / "brief.md").write_text(brief(config, machine, volumes, entries, run_dir, previous, started, timeout, dry_run))
     record = {"machine": machine, "started": started, "dry_run": dry_run, "timeout": timeout, "volumes": volumes}
@@ -131,7 +132,7 @@ def _run(layout, config, machine, command, folder, dry_run):
     line, status = report(volumes, summary, problem, dry_run, _would(run_dir))
     record.update(ended=clock_now(), code=code, timed_out=timed_out, status=status, said=line, summary=summary)
     _save(run_dir / "result.json", record)
-    _prune(folder / "runs", config.cleanup.get("keep_days", KEEP_DAYS), run_dir)
+    _prune(folder / "runs", config.cleanup.get("keep_days", KEEP_DAYS), run_dir, kept)
     return _end(line, 1 if status == "failed" else 0)
 
 
@@ -468,16 +469,29 @@ def _span(seconds):
     return f"{seconds // 3600}h {seconds % 3600 // 60}m" if seconds % 3600 >= 60 else f"{seconds // 3600}h"
 
 
-def _prune(runs, days, current):
+def _prune(runs, days, current, kept=()):
     cutoff = clock_now() - days * 86400
     for path in runs.iterdir():
         if path == current or not path.is_dir() or path.is_symlink():
             continue
+        target = canonical(path)
+        if any(k == target or _inside(k, target) for k in kept):
+            continue
         try:
-            if path.stat().st_mtime < cutoff:
+            stamp = _run_time(path)
+            if stamp < cutoff:
                 shutil.rmtree(path)
         except OSError:
             pass
+
+
+def _run_time(path):
+    """When a run folder was created: its recorded start time when result.json has one, else its mtime."""
+    try:
+        started = float(json.loads((path / "result.json").read_text())["started"])
+        return started
+    except (OSError, ValueError, KeyError, TypeError):
+        return path.stat().st_mtime
 
 
 # Removing, with guards

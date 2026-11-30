@@ -95,9 +95,9 @@ Reading the result is the judgment:
 
 - An agent session (`claude`, `codex`, a `node` running either) working in the folder, a server, a trainer, a build or a test runner means someone is using it.
 - A process whose working folder or program has been deleted (lsof shows the path with `(deleted)`, or it no longer exists) is left over from a task that was already cleaned up. Stop it by pid.
-- Some processes are leftovers that look like use: `tail` or `less` on a finished job's log, a `zsh` or `bash` whose parent is gone (a parent pid of 1) with no children and no CPU, or a language server or tool server whose editor or agent has left. Stop the exact process by pid and check the folder again.
+- Some processes are leftovers that look like use: `tail` or `less` on a finished job's log, a `zsh` or `bash` whose parent is gone (a parent pid of 1) with no children and no CPU, a language server or tool server whose editor or agent has left, or an orphaned task dev server (web server, worker, proxy) started inside a finished checkout that has been sitting idle at `0.0%` CPU for days with `ppid=1` and no launch agent, systemd unit or supervisor owning it. Stop the exact process by pid and check the folder again.
 - For "named in its arguments", look at the process by pid (`ps -o pid=,ppid=,etime=,ucomm= -p <pid>`). Use `ucomm` rather than `comm`: on a Mac, `comm` shows a process's title, and some tools put their arguments there.
-- A server can read a file only when a request needs it, so an idle server isn't proof its data is unused. When a live server sits next to a candidate, look in that server's config and launch scripts for the candidate's path. A service can also keep a working folder it opens only on demand, often under `/tmp` and named after it, holding a pid file. If the pid in it is a running process, the folder is that process's: `for f in "$dir"/*.pid; do ps -p "$(cat "$f")" -o pid=,ucomm=; done`.
+- A shared or production server can read a file only when a request needs it, so an idle managed service isn't proof its data is unused: look in that service's config, launch definitions and launch scripts for the candidate's path, and check any `.pid` files under its working folder (`for f in "$dir"/*.pid; do ps -p "$(cat "$f")" -o pid=,ucomm=; done`). For a local database server holding per-task databases (such as local Postgres), check database sizes and recent query activity (`pg_stat_activity`, `pg_stat_database` / `stats_reset` and `xact_commit`, or the task checkout's last activity) to separate an abandoned task database from a shared development or QA database.
 
 ## 4. What points at it without running
 
@@ -149,7 +149,7 @@ Get PR state once per repository, then match each checkout's branch against it:
 gh pr list --repo <owner>/<repo> --state all --limit 1000 --json headRefName,state,mergedAt > "$run/prs-<repo>.json"
 ```
 
-A merged or closed PR means the task is finished. A detached checkout has no branch to match, so its commit time and the use checks decide.
+A merged or closed PR means the task is finished. A detached checkout has no branch to match, so its commit time and the use checks decide. For a non-Git task folder whose name or notes carry an issue, ticket or PR ID, query the PR list or the tracker named in the cluster notes.
 
 ## 6. Right before deleting
 

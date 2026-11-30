@@ -276,8 +276,21 @@ class Run(CleanupTest):
             path.mkdir(parents=True)
             stamp = time.time() - age * 86400
             os.utime(path, (stamp, stamp))
+        tampered = runs / "20200103T000000Z"
+        tampered.mkdir(parents=True)
+        (tampered / "result.json").write_text(json.dumps({"started": time.time() - 20 * 86400}))
+        future = time.time() + 365 * 86400
+        os.utime(tampered, (future, future))
+        kept_run = runs / "20200104T000000Z"
+        saved = kept_run / "evidence"
+        saved.mkdir(parents=True)
+        (kept_run / "result.json").write_text(json.dumps({"started": time.time() - 20 * 86400}))
+        self.world.commit("config", {"keep.toml": self.keep_entry("laptop", os.path.realpath(saved), day(7))})
+        laptop.sync()
         laptop.run("cleanup")
         self.assertFalse(old.exists())
+        self.assertFalse(tampered.exists())
+        self.assertTrue(kept_run.exists())
         self.assertTrue(recent.exists())
         self.assertTrue(self.latest(laptop).exists())
 
