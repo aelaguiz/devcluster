@@ -413,21 +413,46 @@ class Guarding(unittest.TestCase):
 
     def test_xcode_bundle_guard(self):
         apps = self.root / "Applications"
-        for name in ("Xcode-26.4.app", "Safari.app"):
-            (apps / name / "Contents").mkdir(parents=True)
+        for name in ("Xcode-26.4.app", "Xcode-27.2.app", "Xcode-27.3.app", "Safari.app"):
+            (apps / name / "Contents" / "Developer").mkdir(parents=True)
         guards = Guards(
             home=str(self.root / "home"),
             places=[str(self.root / "home")],
-            kept=[str(apps / "Xcode-27.2.app")],
+            kept=[str(apps / "Xcode-27.3.app")],
             mounts=set(),
             apps_root=str(apps),
+            active_xcode=str(apps / "Xcode-27.2.app" / "Contents" / "Developer"),
         )
-        (apps / "Xcode-27.2.app").mkdir(parents=True)
         self.assertIsNone(guards.refusal(str(apps / "Xcode-26.4.app")))
-        self.assertTrue(guards.refusal(str(apps / "Xcode-27.2.app")).startswith("it's kept"))
+        self.assertTrue(guards.refusal(str(apps / "Xcode-27.2.app")).startswith("it's the active Xcode"))
+        self.assertTrue(guards.refusal(str(apps / "Xcode-27.3.app")).startswith("it's kept"))
         self.assertEqual(guards.refusal(str(apps / "Safari.app")), "it's outside the places task folders live")
         self.assertEqual(guards.refusal(str(apps / "Xcode-26.4.app" / "Contents")), "it's outside the places task folders live")
         self.assertTrue(guards.refusal(str(apps)).startswith("it's a home folder"))
+
+    def test_git_root_with_live_linked_worktree_is_refused(self):
+        primary = self.root / "home" / "workspace" / "sandbox" / "repo-root"
+        wt_admin = primary / ".git" / "worktrees" / "active-wt"
+        wt_admin.mkdir(parents=True)
+        live_wt = self.root / "home" / "workspace" / "repo-worktrees" / "active-wt"
+        live_wt.mkdir(parents=True)
+        (wt_admin / "gitdir").write_text(str(live_wt / ".git") + "\n")
+        self.assertTrue((self.refusal("home/workspace/sandbox/repo-root") or "").startswith("it backs a linked worktree"))
+        # Deleting the parent folder holding that Git root is refused too while the worktree lives outside it.
+        self.assertTrue((self.refusal("home/workspace/sandbox") or "").startswith("it backs a linked worktree"))
+        # Once the linked worktree itself is gone, the stale entry no longer blocks deletion.
+        live_wt.rmdir()
+        self.assertIsNone(self.refusal("home/workspace/sandbox/repo-root"))
+        # A bare Git root (HEAD + worktrees/<name>/gitdir) is guarded the same way.
+        bare = self.root / "home" / "workspace" / "bare-root.git"
+        (bare / "worktrees" / "wt2").mkdir(parents=True)
+        (bare / "HEAD").write_text("ref: refs/heads/main\n")
+        live_wt2 = self.root / "home" / "workspace" / "repo-worktrees" / "wt2"
+        live_wt2.mkdir(parents=True)
+        (bare / "worktrees" / "wt2" / "gitdir").write_text(str(live_wt2 / ".git") + "\n")
+        self.assertTrue((self.refusal("home/workspace/bare-root.git") or "").startswith("it backs a linked worktree"))
+        live_wt2.rmdir()
+        self.assertIsNone(self.refusal("home/workspace/bare-root.git"))
 
 
 class Report(unittest.TestCase):

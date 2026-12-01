@@ -531,12 +531,13 @@ def remove(paths, sudo=False, dry_run=False):
 class Guards:
     """What `cleanup rm` refuses on this machine."""
 
-    def __init__(self, home, places, kept, mounts, apps_root="/Applications"):
+    def __init__(self, home, places, kept, mounts, apps_root="/Applications", active_xcode=None):
         self.home = home
         self.places = places
         self.kept = kept
         self.mounts = mounts
         self.apps_root = canonical(apps_root) if apps_root and os.path.exists(apps_root) else apps_root
+        self.active_xcode = canonical(active_xcode) if active_xcode and os.path.exists(active_xcode) else active_xcode
         self.never = {"/", home, os.path.join(home, "workspace"), os.path.join(home, "worktrees"), *places}
         if self.apps_root:
             self.never.add(self.apps_root)
@@ -560,7 +561,7 @@ class Guards:
             except OSError as error:
                 return cls(home, places, kept, set()), f"this run's keep.txt can't be read ({error.strerror})"
             kept += [canonical(os.path.expanduser(line.strip())) for line in lines if line.strip().startswith(("/", "~"))]
-        return cls(home, list(dict.fromkeys(places)), list(dict.fromkeys(kept)), mount_points()), None
+        return cls(home, list(dict.fromkeys(places)), list(dict.fromkeys(kept)), mount_points(), active_xcode=_active_xcode()), None
 
     def refusal(self, path):
         if not os.path.lexists(path):
@@ -581,6 +582,10 @@ class Guards:
             return "it holds a mount"
         if not any(_inside(target, place) for place in self.places) and not self._is_xcode_bundle(target):
             return "it's outside the places task folders live"
+        if self._is_xcode_bundle(target) and self.active_xcode and (
+            target == self.active_xcode or _inside(self.active_xcode, target)
+        ):
+            return f"it's the active Xcode ({self.active_xcode})"
         for kept in self.kept:
             if target == kept:
                 return f"it's kept ({kept})"
@@ -588,6 +593,9 @@ class Guards:
                 return f"it holds something kept ({kept})"
             if _inside(target, kept):
                 return f"it's inside something kept ({kept})"
+        live_wt = _live_linked_worktree(target)
+        if live_wt:
+            return f"it backs a linked worktree that still exists on disk ({live_wt}); check git worktree list first"
         return None
 
 
@@ -611,6 +619,62 @@ class Guards:
                 if not any(real == place or _inside(place, real) for place in self.places):
                     return above
         return None
+
+
+
+def _active_xcode():
+    """The selected Xcode developer directory on macOS (`xcode-select -p`), or None."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        r = subprocess.run(["xcode-select", "-p"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    path = r.stdout.strip()
+    return canonical(path) if r.returncode == 0 and path and os.path.exists(path) else None
+
+
+def _live_linked_worktree(target):
+    """If `target` (or an immediate child inside it) is a Git repo or bare Git root whose worktrees/
+    admin dir points to an existing linked worktree outside `target`, return that worktree's path."""
+    if not os.path.isdir(target):
+        return None
+    roots = [target]
+    try:
+        for entry in sorted(os.listdir(target)):
+            child = os.path.join(target, entry)
+            if not os.path.islink(child) and os.path.isdir(child):
+                roots.append(child)
+    except OSError:
+        pass
+    for root in roots:
+        admins = [os.path.join(root, ".git", "worktrees")]
+        if os.path.isfile(os.path.join(root, "HEAD")):
+            admins.append(os.path.join(root, "worktrees"))
+        for admin in admins:
+            if not os.path.isdir(admin):
+                continue
+            try:
+                entries = sorted(os.listdir(admin))
+            except OSError:
+                continue
+            for entry in entries:
+                gitdir_file = os.path.join(admin, entry, "gitdir")
+                if not os.path.isfile(gitdir_file):
+                    continue
+                try:
+                    raw = Path(gitdir_file).read_text(errors="replace").strip()
+                except OSError:
+                    continue
+                if not raw:
+                    continue
+                wt_git = raw if os.path.isabs(raw) else os.path.normpath(os.path.join(admin, entry, raw))
+                wt_dir = os.path.dirname(wt_git) if os.path.basename(wt_git) == ".git" else wt_git
+                if os.path.exists(wt_dir):
+                    real_wt = canonical(wt_dir)
+                    if real_wt != target and not _inside(real_wt, target):
+                        return real_wt
+    return None
 
 
 def canonical(path):

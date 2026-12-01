@@ -121,7 +121,7 @@ On a Mac with Colima, `docker` talks to the current context only. `docker contex
 
 ## 5. The state of every checkout
 
-Read `~/.devcluster/config/machines/<machine>.toml` (`skip` list) and `cluster.toml` (`on` lists) alongside the checkout scan so you know which repositories, SDKs and services belong on this machine.
+Check `~/.devcluster/config/machines/<machine>.toml` (`skip` list) and `cluster.toml` (`on` lists) as leads for what devcluster maintains alongside the checkout scan. Before removing any primary checkout or shared `.git` root, run `git -C "$repo" worktree list --porcelain` and confirm no other worktree listed there still exists on disk (clear any dead linked worktrees first): a primary untouched for months can back active worktrees created today, and `devcluster cleanup rm` refuses a Git root while any linked worktree still exists outside it.
 
 Find every checkout under a root in one pass. It skips build trees and takes a second or two:
 
