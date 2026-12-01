@@ -531,12 +531,15 @@ def remove(paths, sudo=False, dry_run=False):
 class Guards:
     """What `cleanup rm` refuses on this machine."""
 
-    def __init__(self, home, places, kept, mounts):
+    def __init__(self, home, places, kept, mounts, apps_root="/Applications"):
         self.home = home
         self.places = places
         self.kept = kept
         self.mounts = mounts
+        self.apps_root = canonical(apps_root) if apps_root and os.path.exists(apps_root) else apps_root
         self.never = {"/", home, os.path.join(home, "workspace"), os.path.join(home, "worktrees"), *places}
+        if self.apps_root:
+            self.never.add(self.apps_root)
 
     @classmethod
     def load(cls, layout, machine, run_dir):
@@ -576,7 +579,7 @@ class Guards:
             return "it's a mount"
         if any(_inside(m, target) for m in self.mounts):
             return "it holds a mount"
-        if not any(_inside(target, place) for place in self.places):
+        if not any(_inside(target, place) for place in self.places) and not self._is_xcode_bundle(target):
             return "it's outside the places task folders live"
         for kept in self.kept:
             if target == kept:
@@ -587,6 +590,13 @@ class Guards:
                 return f"it's inside something kept ({kept})"
         return None
 
+
+    def _is_xcode_bundle(self, target):
+        """A direct Xcode*.app bundle under apps_root (never apps_root itself, another app, or inside a bundle)."""
+        if not self.apps_root:
+            return False
+        parent, name = os.path.split(target)
+        return parent == self.apps_root and name.startswith("Xcode") and name.endswith(".app")
 
     def _link_on_the_way(self, path):
         """A link on the way to `path` (`link/.` and `link/child` both go through one), other than

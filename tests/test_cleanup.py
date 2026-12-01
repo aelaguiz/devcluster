@@ -411,6 +411,24 @@ class Guarding(unittest.TestCase):
         self.assertEqual(self.refusal("outside/x"), "it's outside the places task folders live")
         self.assertEqual(self.refusal("home/nothing"), "it doesn't exist")
 
+    def test_xcode_bundle_guard(self):
+        apps = self.root / "Applications"
+        for name in ("Xcode-26.4.app", "Safari.app"):
+            (apps / name / "Contents").mkdir(parents=True)
+        guards = Guards(
+            home=str(self.root / "home"),
+            places=[str(self.root / "home")],
+            kept=[str(apps / "Xcode-27.2.app")],
+            mounts=set(),
+            apps_root=str(apps),
+        )
+        (apps / "Xcode-27.2.app").mkdir(parents=True)
+        self.assertIsNone(guards.refusal(str(apps / "Xcode-26.4.app")))
+        self.assertTrue(guards.refusal(str(apps / "Xcode-27.2.app")).startswith("it's kept"))
+        self.assertEqual(guards.refusal(str(apps / "Safari.app")), "it's outside the places task folders live")
+        self.assertEqual(guards.refusal(str(apps / "Xcode-26.4.app" / "Contents")), "it's outside the places task folders live")
+        self.assertTrue(guards.refusal(str(apps)).startswith("it's a home folder"))
+
 
 class Report(unittest.TestCase):
     def test_lines(self):

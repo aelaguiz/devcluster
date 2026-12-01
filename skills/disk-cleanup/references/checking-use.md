@@ -121,6 +121,8 @@ On a Mac with Colima, `docker` talks to the current context only. `docker contex
 
 ## 5. The state of every checkout
 
+Read `~/.devcluster/config/machines/<machine>.toml` (`skip` list) and `cluster.toml` (`on` lists) alongside the checkout scan so you know which repositories, SDKs and services belong on this machine.
+
 Find every checkout under a root in one pass. It skips build trees and takes a second or two:
 
 ```sh
