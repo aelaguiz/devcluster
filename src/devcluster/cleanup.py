@@ -475,7 +475,7 @@ def _prune(runs, days, current, kept=()):
         if path == current or not path.is_dir() or path.is_symlink():
             continue
         target = canonical(path)
-        if any(k == target or _inside(k, target) for k in kept):
+        if any(_same(k, target) or _inside(k, target) for k in kept):
             continue
         try:
             stamp = _run_time(path)
@@ -574,20 +574,20 @@ class Guards:
         if through:
             return f"it goes through the link {through}; name the folder itself, never a path through a link"
         target = canonical(path)
-        if target in self.never:
+        if any(_same(target, p) for p in self.never):
             return "it's a home folder, a workspace root or a place task folders live, not a task folder"
-        if target in self.mounts or os.path.ismount(target):
+        if any(_same(target, m) for m in self.mounts) or os.path.ismount(target):
             return "it's a mount"
         if any(_inside(m, target) for m in self.mounts):
             return "it holds a mount"
         if not any(_inside(target, place) for place in self.places) and not self._is_xcode_bundle(target):
             return "it's outside the places task folders live"
         if self._is_xcode_bundle(target) and self.active_xcode and (
-            target == self.active_xcode or _inside(self.active_xcode, target)
+            _same(target, self.active_xcode) or _inside(self.active_xcode, target)
         ):
             return f"it's the active Xcode ({self.active_xcode})"
         for kept in self.kept:
-            if target == kept:
+            if _same(target, kept):
                 return f"it's kept ({kept})"
             if _inside(kept, target):
                 return f"it holds something kept ({kept})"
@@ -604,7 +604,7 @@ class Guards:
         if not self.apps_root:
             return False
         parent, name = os.path.split(target)
-        return parent == self.apps_root and name.startswith("Xcode") and name.endswith(".app")
+        return _same(parent, self.apps_root) and _key(name).startswith(_key("Xcode")) and _key(name).endswith(_key(".app"))
 
     def _link_on_the_way(self, path):
         """A link on the way to `path` (`link/.` and `link/child` both go through one), other than
@@ -616,7 +616,7 @@ class Guards:
             above = os.path.join(above, part)
             if os.path.islink(above):
                 real = canonical(above)
-                if not any(real == place or _inside(place, real) for place in self.places):
+                if not any(_same(real, place) or _inside(place, real) for place in self.places):
                     return above
         return None
 
@@ -672,40 +672,29 @@ def _live_linked_worktree(target):
                 wt_dir = os.path.dirname(wt_git) if os.path.basename(wt_git) == ".git" else wt_git
                 if os.path.exists(wt_dir):
                     real_wt = canonical(wt_dir)
-                    if real_wt != target and not _inside(real_wt, target):
+                    if not _same(real_wt, target) and not _inside(real_wt, target):
                         return real_wt
     return None
 
 
 def canonical(path):
-    """The path as the disk spells it, links resolved. macOS's disks ignore case, so a path typed
-    with other capitals names the same folder, and every comparison here has to see that."""
-    real = os.path.realpath(path)
-    if sys.platform != "darwin" or not hasattr(fcntl, "F_GETPATH"):
-        return real
-    try:
-        fd = os.open(real, os.O_RDONLY | os.O_NONBLOCK)
-    except OSError:
-        parent, name = os.path.split(real)
-        if not name:
-            return real
-        parent = canonical(parent)
-        try:
-            names = os.listdir(parent)
-        except OSError:
-            return os.path.join(parent, name)
-        same = [n for n in names if n == name] or [n for n in names if n.casefold() == name.casefold()]
-        return os.path.join(parent, same[0] if same else name)
-    try:
-        return os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0])
-    except OSError:
-        return real
-    finally:
-        os.close(fd)
+    """The path with symlinks resolved. Avoids opening the path: on macOS under launchd,
+    os.open() or os.listdir() on a removable volume (/Volumes/...) or privacy-protected folder
+    blocks indefinitely waiting on a headless TCC consent prompt. Case-insensitive comparisons on
+    macOS use _key() instead."""
+    return os.path.realpath(path)
+
+
+def _key(path):
+    return path.casefold() if sys.platform == "darwin" else path
+
+
+def _same(a, b):
+    return _key(a) == _key(b)
 
 
 def _inside(path, folder):
-    return path.startswith(folder.rstrip("/") + "/")
+    return _key(path).startswith(_key(folder).rstrip("/") + "/")
 
 
 def mount_points():

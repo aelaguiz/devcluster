@@ -404,6 +404,23 @@ class Guarding(unittest.TestCase):
         self.assertTrue(self.refusal("home/workspace/RESULTS").startswith("it's kept"), self.refusal("home/workspace/RESULTS"))
         self.assertTrue(self.refusal("home/Workspace/Results/round-1").startswith("it's inside something kept"))
 
+    def test_canonical_does_not_open_or_list_paths(self):
+        from unittest import mock
+        from devcluster.cleanup import canonical
+        with mock.patch("os.open", side_effect=AssertionError("os.open must not be called")), \
+             mock.patch("os.listdir", side_effect=AssertionError("os.listdir must not be called")):
+            self.assertEqual(canonical(str(self.home / "workspace/results")), os.path.realpath(self.home / "workspace/results"))
+            self.assertEqual(canonical("/Volumes/ExternalDrive/archive/dumps"), os.path.realpath("/Volumes/ExternalDrive/archive/dumps"))
+            guards = Guards(
+                str(self.home),
+                [str(self.home), "/Volumes/ExternalDrive"],
+                [str(self.home / "workspace/results"), "/Volumes/ExternalDrive/archive/dumps"],
+                set(),
+            )
+            self.assertTrue(guards.refusal(str(self.home / "workspace/results")).startswith("it's kept"))
+            if os.path.exists(str(self.root / "home/workspace/RESULTS")):
+                self.assertTrue(guards.refusal(str(self.root / "home/workspace/RESULTS")).startswith("it's kept"))
+
     def test_home_root_links_and_folders_outside_task_places_are_refused(self):
         self.assertTrue(self.refusal("home").startswith("it's a home folder"))
         self.assertTrue(self.guards.refusal("/").startswith("it's a home folder"))
