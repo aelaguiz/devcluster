@@ -2,6 +2,12 @@
 
 Quote every path, and work from a saved list of checkouts rather than a glob.
 
+Open the machine notes linked in the `devcluster cleanup` brief. They name any
+repository with a scheduled worktree remover and where it keeps recovery bundles.
+Leave the linked worktrees it owns, including their build caches and recovery copies,
+to that remover. Look in its local salvage folder as well as the remote salvage
+branches when recovering a checkout. Apply the rules below to copies outside its scope.
+
 ## Delete first what has nothing unsaved
 
 A dead checkout has nothing unsaved when all of these are true:

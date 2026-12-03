@@ -11,6 +11,9 @@ These are leads, with paths relative to the home folder. They say where to look,
 | `.claude/worktrees/` inside a primary checkout | Agent worktrees nested in a checkout that stays. The worktree can go, and its parent stays. |
 | `~/worktrees/`, `~/.codex/worktrees/`, `/tmp`, `/private/tmp` | Other places agents put checkouts. `git worktree list` from each primary repository shows more. |
 
+For a repository with a scheduled remover, the machine notes linked in the
+`devcluster cleanup` brief identify the linked worktrees it owns. Leave those to it and inspect the other copies listed here.
+
 A primary checkout is the working copy a project's live work runs from, and the snapshot plus `git worktree list` ([checking-use.md](checking-use.md)) show which ones are still in use. A folder named like a primary that nobody has worked in for months and that backs no existing linked worktree is a copy like any other. So are other people's projects cloned to read, and old copies of projects from before a move. Salvage the unsaved bits and they go.
 
 ## Build output and caches
