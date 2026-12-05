@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -299,7 +300,8 @@ def brief(config, machine, volumes, entries, run_dir, previous, started, timeout
         "## Removing",
         "",
         "Every deletion goes through `devcluster cleanup rm PATH...`. It refuses a kept path, anything holding one, "
-        "a link, a mount, a home folder and anything outside the places task folders live, says why, and records "
+        "a link, a mount, a home folder, a locked linked worktree or anything holding one, and anything outside "
+        "the places task folders live, says why, and records "
         "what it removed in `removed.jsonl`. Add `--sudo` for files your user can't remove.",
         "",
         "## What to write",
@@ -596,6 +598,15 @@ class Guards:
         live_wt = _live_linked_worktree(target)
         if live_wt:
             return f"it backs a linked worktree that still exists on disk ({live_wt}); check git worktree list first"
+        try:
+            locked_wt = _locked_linked_worktree(target)
+        except OSError as error:
+            return f"it couldn't be checked for locked linked worktrees ({error})"
+        if locked_wt is not None:
+            worktree, reason = locked_wt
+            what = "it's" if _same(worktree, target) else "it holds"
+            detail = f"{worktree}: {reason}" if reason else worktree
+            return f"{what} a locked linked worktree ({detail}); check git worktree list first"
         return None
 
 
@@ -675,6 +686,83 @@ def _live_linked_worktree(target):
                     if not _same(real_wt, target) and not _inside(real_wt, target):
                         return real_wt
     return None
+
+
+def _locked_linked_worktree(target):
+    """Find a locked linked worktree anywhere inside the removal target, including itself.
+
+    Scan directory entries, not Git commands or file contents, except for the worktree
+    marker and lock themselves. Never descend into links, other devices or Git objects.
+    An unreadable directory must fail the guard, even if sudo could delete it.
+    """
+    try:
+        info = os.stat(target)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(info.st_mode):
+        return None
+    pending = [target]
+    while pending:
+        root = pending.pop()
+        try:
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    try:
+                        if _same(entry.name, ".git"):
+                            if entry.is_dir(follow_symlinks=False):
+                                continue  # standalone repositories' metadata
+                            if not entry.is_file(follow_symlinks=False):
+                                raise OSError(f"{entry.path} is not a regular Git marker")
+                            reason = _worktree_lock(entry.path)
+                            if reason is not None:
+                                return root, reason
+                            continue
+                        if not entry.is_dir(follow_symlinks=False):
+                            continue
+                        if entry.stat(follow_symlinks=False).st_dev != info.st_dev:
+                            raise OSError(f"{entry.path} is on another device")
+                        if _same(entry.name, "objects") and os.path.isfile(os.path.join(root, "HEAD")):
+                            continue  # a bare repository's object database
+                        pending.append(entry.path)
+                    except FileNotFoundError:
+                        continue  # this entry disappeared while the scan ran
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # this directory disappeared while the scan ran
+    return None
+
+
+def _worktree_lock(gitfile):
+    """Read the Git worktree admin's lock, or None for an unlocked/non-worktree gitfile.
+
+    Git's gitfile path may be absolute or relative to the file, and may contain spaces.
+    An empty locked file is still a lock; commondir distinguishes a linked worktree
+    from an ordinary checkout using a separate Git directory.
+    """
+    with open(gitfile, "rb") as handle:
+        raw = handle.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        raise OSError(f"{gitfile} is too large to be a Git marker")
+    raw = raw.rstrip(b"\r\n")
+    if not raw.startswith(b"gitdir: "):
+        return None
+    path = os.fsdecode(raw[len(b"gitdir: "):])
+    if "\x00" in path:
+        raise OSError(f"{gitfile} has an invalid Git path")
+    admin = Path(gitfile).parent / path
+    try:
+        (admin / "commondir").stat()
+        lock = admin / "locked"
+        mode = lock.lstat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    if not stat.S_ISREG(mode):
+        return "lock reason is not a regular file"
+    try:
+        with lock.open("rb") as handle:
+            reason = handle.read(4097)
+        return reason[:4096].decode(errors="replace").strip() + ("…" if len(reason) > 4096 else "")
+    except OSError:
+        return "lock reason could not be read"
 
 
 def canonical(path):
