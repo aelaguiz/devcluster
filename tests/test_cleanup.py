@@ -341,6 +341,34 @@ class Remove(CleanupTest):
         self.assertIn("would remove", result.stdout)
         self.assertTrue(plain.exists())
 
+    def test_locked_linked_worktree_and_its_task_folder_are_refused(self):
+        laptop = self.cluster()
+        primary = self.folder(laptop, "workspace/primary", files=())
+        git(primary, "init", "--quiet")
+        git(primary, "commit", "--quiet", "--allow-empty", "-m", "Initial commit")
+        task = self.folder(laptop, "workspace/task", files=())
+        locked = task / "nested" / "linked worktree"
+        unlocked = task / "unlocked"
+        git(primary, "worktree", "add", "--detach", "--lock", "--reason", "experiment still running", str(locked))
+        git(primary, "worktree", "add", "--detach", str(unlocked))
+        generated = self.folder(laptop, "workspace/task/nested/linked worktree/build")
+
+        for dry_run in (True, False):
+            args = ("--dry-run",) if dry_run else ()
+            result = laptop.run("cleanup", *args, "rm", str(locked), str(task), str(generated), str(unlocked))
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertEqual(result.stdout.count("locked linked worktree ("), 2, result.stdout)
+            self.assertEqual(result.stdout.count("experiment still running"), 2, result.stdout)
+            self.assertTrue((locked / ".git").is_file())
+            self.assertEqual(generated.exists(), dry_run)
+            self.assertEqual(unlocked.exists(), dry_run)
+
+        # Unlocking is the owner's decision; once unlocked, the guard no longer protects it.
+        git(primary, "worktree", "unlock", str(locked))
+        result = laptop.run("cleanup", "rm", str(task))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(task.exists())
+
     def test_a_link_is_refused_and_what_it_points_to_stays(self):
         laptop = self.cluster()
         store = self.folder(laptop, "store")
@@ -446,6 +474,103 @@ class Guarding(unittest.TestCase):
         self.assertEqual(guards.refusal(str(apps / "Safari.app")), "it's outside the places task folders live")
         self.assertEqual(guards.refusal(str(apps / "Xcode-26.4.app" / "Contents")), "it's outside the places task folders live")
         self.assertTrue(guards.refusal(str(apps)).startswith("it's a home folder"))
+
+    def test_relative_gitfile_and_a_lock_without_a_reason(self):
+        primary = self.home / "workspace" / "primary repo"
+        primary.mkdir()
+        git(primary, "init", "--quiet")
+        git(primary, "commit", "--quiet", "--allow-empty", "-m", "Initial commit")
+        worktree = self.home / "workspace" / "task" / "nested" / "worktree"
+        git(primary, "worktree", "add", "--detach", "--lock", str(worktree))
+        marker = worktree / ".git"
+        admin = Path(marker.read_text().rstrip("\r\n").removeprefix("gitdir: "))
+        marker.write_text("gitdir: " + os.path.relpath(admin, worktree) + "\n")
+        # Git itself accepts this relative path, including the space in the repository name.
+        self.assertEqual(git(worktree, "rev-parse", "--show-toplevel"), str(worktree))
+        self.assertIn("locked linked worktree (", self.refusal("home/workspace/task") or "")
+
+    def test_a_separate_gitdir_without_a_lock_passes(self):
+        repository = self.home / "workspace" / "task"
+        admin = self.home / "workspace" / "separate.git"
+        git(repository, "init", "--quiet", "--separate-git-dir", str(admin))
+        self.assertIsNone(self.refusal("home/workspace/task"))
+
+    def test_an_unreadable_nested_directory_cannot_pass_the_guard(self):
+        from unittest import mock
+
+        nested = self.home / "workspace" / "task" / "unreadable"
+        nested.mkdir()
+        scandir = os.scandir
+
+        def denied(path):
+            if str(path) == str(nested):
+                raise PermissionError(f"permission denied: {path}")
+            return scandir(path)
+
+        with mock.patch("os.scandir", side_effect=denied):
+            refusal = self.refusal("home/workspace/task")
+        self.assertIn("couldn't be checked for locked linked worktrees", refusal)
+        self.assertIn(str(nested), refusal)
+
+    def test_special_and_unreadable_locks_are_refused(self):
+        from unittest import mock
+
+        worktree = self.home / "workspace" / "task"
+        admin = self.home / "admin"
+        admin.mkdir()
+        (admin / "commondir").write_text("../..\n")
+        (worktree / ".git").write_text(f"gitdir: {admin}\n")
+        lock = admin / "locked"
+        outside = admin / "other"
+        outside.write_text("do not read")
+        path_open = Path.open
+
+        def denied(path, *args, **kwargs):
+            if path == lock:
+                raise AssertionError("must not open a special lock")
+            return path_open(path, *args, **kwargs)
+
+        # Reading a FIFO would hang cleanup; reading a symlink could disclose unrelated contents.
+        os.mkfifo(lock)
+        with mock.patch.object(Path, "open", denied):
+            self.assertIn("is not a regular file", self.refusal("home/workspace/task"))
+        lock.unlink()
+        lock.symlink_to(outside)
+        with mock.patch.object(Path, "open", denied):
+            refusal = self.refusal("home/workspace/task")
+            self.assertIn("is not a regular file", refusal)
+            self.assertNotIn("do not read", refusal)
+        lock.unlink()
+        lock.write_text("locked\n")
+
+        def unreadable(path, *args, **kwargs):
+            if path == lock:
+                raise PermissionError("permission denied")
+            return path_open(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", unreadable):
+            self.assertIn("couldn't be checked for locked linked worktrees", self.refusal("home/workspace/task"))
+
+    def test_lock_search_stays_out_of_git_metadata_and_directory_symlinks(self):
+        from unittest import mock
+
+        target = self.home / "workspace" / "task"
+        (target / ".git" / "objects").mkdir(parents=True)
+        bare = target / "bare.git"
+        (bare / "objects").mkdir(parents=True)
+        (bare / "HEAD").write_text("ref: refs/heads/main\n")
+        outside = self.home / "workspace" / "results"
+        (target / "linked-directory").symlink_to(outside)
+        scandir = os.scandir
+
+        def guarded_scandir(path):
+            self.assertFalse(str(path).startswith(str(target / ".git")))
+            self.assertFalse(str(path).startswith(str(bare / "objects")))
+            self.assertFalse(str(path).startswith(str(target / "linked-directory")))
+            return scandir(path)
+
+        with mock.patch("os.scandir", side_effect=guarded_scandir):
+            self.assertIsNone(self.refusal("home/workspace/task"))
 
     def test_git_root_with_live_linked_worktree_is_refused(self):
         primary = self.root / "home" / "workspace" / "sandbox" / "repo-root"
