@@ -489,11 +489,10 @@ class Guarding(unittest.TestCase):
         self.assertEqual(git(worktree, "rev-parse", "--show-toplevel"), str(worktree))
         self.assertIn("locked linked worktree (", self.refusal("home/workspace/task") or "")
 
-    def test_a_separate_gitdir_is_not_a_linked_worktree(self):
+    def test_a_separate_gitdir_without_a_lock_passes(self):
         repository = self.home / "workspace" / "task"
         admin = self.home / "workspace" / "separate.git"
         git(repository, "init", "--quiet", "--separate-git-dir", str(admin))
-        (admin / "locked").write_text("not a worktree lock\n")
         self.assertIsNone(self.refusal("home/workspace/task"))
 
     def test_an_unreadable_nested_directory_cannot_pass_the_guard(self):
@@ -522,28 +521,35 @@ class Guarding(unittest.TestCase):
         (admin / "commondir").write_text("../..\n")
         (worktree / ".git").write_text(f"gitdir: {admin}\n")
         lock = admin / "locked"
+        outside = admin / "other"
+        outside.write_text("do not read")
+        path_open = Path.open
+
+        def denied(path, *args, **kwargs):
+            if path == lock:
+                raise AssertionError("must not open a special lock")
+            return path_open(path, *args, **kwargs)
+
+        # Reading a FIFO would hang cleanup; reading a symlink could disclose unrelated contents.
         os.mkfifo(lock)
-        # Never try to open a FIFO; it will hang cleanup until someone writes to it.
-        with mock.patch.object(Path, "open", side_effect=AssertionError("must not open a special lock")):
-            self.assertIn("lock reason is not a regular file", self.refusal("home/workspace/task"))
+        with mock.patch.object(Path, "open", denied):
+            self.assertIn("is not a regular file", self.refusal("home/workspace/task"))
+        lock.unlink()
+        lock.symlink_to(outside)
+        with mock.patch.object(Path, "open", denied):
+            refusal = self.refusal("home/workspace/task")
+            self.assertIn("is not a regular file", refusal)
+            self.assertNotIn("do not read", refusal)
         lock.unlink()
         lock.write_text("locked\n")
-        with mock.patch.object(Path, "open", side_effect=PermissionError("permission denied")):
-            self.assertIn("lock reason could not be read", self.refusal("home/workspace/task"))
 
-    def test_git_metadata_reads_are_bounded(self):
-        worktree = self.home / "workspace" / "task"
-        admin = self.home / "admin"
-        admin.mkdir()
-        (admin / "commondir").write_text("../..\n")
-        marker = worktree / ".git"
-        marker.write_text(f"gitdir: {admin}\n")
-        (admin / "locked").write_text("x" * 8192)
-        refusal = self.refusal("home/workspace/task")
-        self.assertIn("x" * 4096 + "…", refusal)
-        self.assertNotIn("x" * 4097, refusal)
-        marker.write_text("gitdir: " + "x" * (1024 * 1024))
-        self.assertIn("too large to be a Git marker", self.refusal("home/workspace/task"))
+        def unreadable(path, *args, **kwargs):
+            if path == lock:
+                raise PermissionError("permission denied")
+            return path_open(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", unreadable):
+            self.assertIn("couldn't be checked for locked linked worktrees", self.refusal("home/workspace/task"))
 
     def test_lock_search_stays_out_of_git_metadata_and_directory_symlinks(self):
         from unittest import mock

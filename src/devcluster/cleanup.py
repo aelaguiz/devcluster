@@ -732,37 +732,23 @@ def _locked_linked_worktree(target):
 
 
 def _worktree_lock(gitfile):
-    """Read the Git worktree admin's lock, or None for an unlocked/non-worktree gitfile.
+    """Read the Git worktree admin's lock, or None if there is no lock.
 
     Git's gitfile path may be absolute or relative to the file, and may contain spaces.
-    An empty locked file is still a lock; commondir distinguishes a linked worktree
-    from an ordinary checkout using a separate Git directory.
+    An empty locked file is still a lock.
     """
-    with open(gitfile, "rb") as handle:
-        raw = handle.read(1024 * 1024 + 1)
-    if len(raw) > 1024 * 1024:
-        raise OSError(f"{gitfile} is too large to be a Git marker")
-    raw = raw.rstrip(b"\r\n")
+    raw = Path(gitfile).read_bytes().rstrip(b"\r\n")
     if not raw.startswith(b"gitdir: "):
         return None
-    path = os.fsdecode(raw[len(b"gitdir: "):])
-    if "\x00" in path:
-        raise OSError(f"{gitfile} has an invalid Git path")
-    admin = Path(gitfile).parent / path
+    admin = Path(gitfile).parent / os.fsdecode(raw[len(b"gitdir: "):])
+    lock = admin / "locked"
     try:
-        (admin / "commondir").stat()
-        lock = admin / "locked"
         mode = lock.lstat().st_mode
     except (FileNotFoundError, NotADirectoryError):
         return None
     if not stat.S_ISREG(mode):
-        return "lock reason is not a regular file"
-    try:
-        with lock.open("rb") as handle:
-            reason = handle.read(4097)
-        return reason[:4096].decode(errors="replace").strip() + ("…" if len(reason) > 4096 else "")
-    except OSError:
-        return "lock reason could not be read"
+        raise OSError(f"{lock} is not a regular file")
+    return lock.read_text(errors="replace").strip()
 
 
 def canonical(path):
