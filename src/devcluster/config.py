@@ -70,8 +70,25 @@ CLEANUP_MACHINE = {
     "floors": dict,  # free space each volume should keep, such as {"/" = "150G", "/data" = "10%"}
 }
 FLOOR = re.compile(r"^(\d+(?:\.\d+)?)\s*([KMGT](?:i?B)?|%)$", re.IGNORECASE)
+SIZE_LIMIT = re.compile(r"^(\d+(?:\.\d+)?)\s*([KMGT](?:i?B)?)$", re.IGNORECASE)
 # keep.toml: folders a machine's cleanup leaves whole until a date, and who needs them.
 KEEP_FIELDS = ("machine", "path", "who", "why", "until")
+# keep-processes.toml: processes or apps a machine's cleanup leaves running until a date.
+# Its own file, like fixer.toml and cleanup.toml, so an older engine ignores it.
+KEEP_PROCESS_FIELDS = ("machine", "process", "who", "why", "until")
+# desktop.toml: desktop/process cleanup mode and mechanical guard policy per machine.
+# Its own file so an older engine ignores it instead of stopping on an unknown section.
+DESKTOP_MODES = ("unattended", "shared", "personal")
+DESKTOP = {
+    "swap_trigger": str,  # swap size such as "8G" that triggers an early cleanup run
+    "core_apps": list,    # additional app/process names or bundle IDs never closed
+}
+DESKTOP_MACHINE = {
+    "mode": str,                # unattended, shared, or personal (default personal when omitted)
+    "agent_app_prefixes": list, # on shared machines, path prefixes whose app bundles may be politely quit
+    "core_apps": list,          # per-machine additional protected app/process names or bundle IDs
+    "swap_trigger": str,        # per-machine swap trigger override ("" disables early swap trigger)
+}
 
 
 class ConfigError(Exception):
@@ -114,6 +131,9 @@ class Config:
     cleanup: dict = field(default_factory=dict)           # cleanup.toml's settings
     cleanup_machines: dict = field(default_factory=dict)  # cleanup.toml's [machines.NAME] tables
     keep: list = field(default_factory=list)              # keep.toml's entries
+    desktop: dict = field(default_factory=dict)           # desktop.toml's settings
+    desktop_machines: dict = field(default_factory=dict)  # desktop.toml's [machines.NAME] tables
+    keep_processes: list = field(default_factory=list)    # keep-processes.toml's entries
 
     def setting(self, key, default):
         return self.settings.get(key, default)
@@ -166,6 +186,8 @@ def load(root):
     fixer, fixer_machines = _fixer(root / "fixer.toml", machine_names, errors)
     cleanup, cleanup_machines = _cleanup(root / "cleanup.toml", root, machine_names, errors)
     keep = read_keep(root / "keep.toml", machine_names, errors)
+    desktop, desktop_machines = _desktop(root / "desktop.toml", machine_names, errors)
+    keep_processes = read_keep_processes(root / "keep-processes.toml", machine_names, errors)
 
     followers = [item for item in items + [i for m in machines.values() for i in m.items] if item.get("from")]
     if followers and not settings.get("follow_folder"):
@@ -173,7 +195,7 @@ def load(root):
 
     if errors:
         raise ConfigError(errors)
-    return Config(root, settings, items, machines, fixer, fixer_machines, cleanup, cleanup_machines, keep)
+    return Config(root, settings, items, machines, fixer, fixer_machines, cleanup, cleanup_machines, keep, desktop, desktop_machines, keep_processes)
 
 
 def _read(path, errors, required=False):
@@ -364,6 +386,108 @@ def _keep_entry(entry, number, machine_names, errors):
         errors.append(f"{where}: until is the last day it's kept, written YYYY-MM-DD; {entry['until']!r} isn't one")
         ok = False
     return {**entry, "until": until} if ok else None
+
+
+def read_keep_processes(path, machine_names, errors):
+    """keep-processes.toml's entries, each a dict whose until is a date. Problems go into `errors`."""
+    data = _read(path, errors) if path.exists() else None
+    if data is None:
+        return []
+    for key in sorted(set(data) - {"keep"}):
+        errors.append(f"keep-processes.toml: unknown section {key!r}; write [[keep]] for each process")
+    entries = data.get("keep", [])
+    if not isinstance(entries, list):
+        errors.append("keep-processes.toml: write [[keep]] for each process")
+        return []
+    kept = []
+    for number, entry in enumerate(entries, 1):
+        if not isinstance(entry, dict):
+            errors.append(f"keep-processes.toml: entry {number} must be a table")
+            continue
+        entry = _keep_process_entry(entry, number, machine_names, errors)
+        if entry:
+            kept.append(entry)
+    return kept
+
+
+def _keep_process_entry(entry, number, machine_names, errors):
+    where = f"keep-processes.toml: {entry['process']}" if isinstance(entry.get("process"), str) else f"keep-processes.toml: entry {number}"
+    ok = True
+    for key in sorted(set(entry) - set(KEEP_PROCESS_FIELDS)):
+        errors.append(f"{where}: unknown field {key!r}")
+        ok = False
+    for key in KEEP_PROCESS_FIELDS:
+        if key not in entry:
+            errors.append(f"{where}: missing {key!r}; each process names its {', '.join(KEEP_PROCESS_FIELDS)}")
+            ok = False
+        elif key != "until" and (not isinstance(entry[key], str) or not entry[key].strip()):
+            errors.append(f"{where}: {key} must be text")
+            ok = False
+    if not ok:
+        return None
+    if entry["machine"] not in machine_names:
+        errors.append(f"{where}: machine {entry['machine']!r} has no machines/{entry['machine']}.toml")
+        ok = False
+    until = parse_date(entry["until"])
+    if until is None:
+        errors.append(f"{where}: until is the last day it's kept, written YYYY-MM-DD; {entry['until']!r} isn't one")
+        ok = False
+    return {**entry, "until": until} if ok else None
+
+
+def _desktop(path, machine_names, errors):
+    data = _read(path, errors) if path.exists() else None
+    if data is None:
+        return {}, {}
+    machines = data.pop("machines", {})
+    settings = _desktop_settings(data, "desktop.toml", DESKTOP, errors)
+    if not isinstance(machines, dict):
+        errors.append("desktop.toml: write [machines.NAME] for each machine")
+        return settings, {}
+    chosen = {}
+    for name, entry in machines.items():
+        where = f"desktop.toml: machines.{name}"
+        if name not in machine_names:
+            errors.append(f"{where}: there is no machines/{name}.toml")
+        elif not isinstance(entry, dict):
+            errors.append(f"{where} must be a table")
+        else:
+            chosen[name] = _desktop_settings(entry, where, DESKTOP_MACHINE, errors, machine=True)
+    return settings, chosen
+
+
+def _desktop_settings(data, where, allowed, errors, machine=False):
+    for key, value in data.items():
+        expected = allowed.get(key)
+        if expected is None:
+            errors.append(f"{where}: unknown setting {key!r}")
+        elif key == "mode":
+            if value not in DESKTOP_MODES:
+                errors.append(f"{where}: mode must be one of {', '.join(DESKTOP_MODES)}")
+        elif key == "swap_trigger":
+            if not isinstance(value, str):
+                errors.append(f"{where}: swap_trigger must be a size such as \"8G\"")
+            elif value.strip() == "":
+                if not machine:
+                    errors.append(f"{where}: swap_trigger must be a size such as \"8G\"")
+            elif not SIZE_LIMIT.match(value.strip()):
+                errors.append(f"{where}: swap_trigger must be a size such as \"8G\"; {value!r} isn't one")
+        elif key == "agent_app_prefixes":
+            if not isinstance(value, list) or not all(isinstance(v, str) and v.strip().startswith(("/", "~")) for v in value):
+                errors.append(f"{where}: agent_app_prefixes must be a list of paths starting with / or ~")
+        elif key == "core_apps":
+            if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+                errors.append(f"{where}: core_apps must be a list of non-empty names")
+    return dict(data)
+
+
+def size_bytes(text):
+    """The bytes for a size such as "8G" or "512M", or None."""
+    match = SIZE_LIMIT.match(str(text).strip())
+    if not match:
+        return None
+    amount, unit = float(match.group(1)), match.group(2).upper()
+    return int(amount * 1024 ** ("KMGT".index(unit[0]) + 1))
 
 
 def parse_date(value):

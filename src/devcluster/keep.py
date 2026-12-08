@@ -21,10 +21,16 @@ from .paths import Layout, now as clock_now
 from .sync import lock
 
 FILE = "keep.toml"
+PROCESS_FILE = "keep-processes.toml"
 HEADER = """\
 # Folders the nightly disk cleanup keeps whole until their date, and who needs them.
 # Edit it with `devcluster keep add`, `keep list` and `keep remove`; each write checks the
 # list, commits it and pushes it, so every machine has it on its next sync.
+"""
+PROCESS_HEADER = """\
+# Processes and apps the nightly cleanup leaves running until their date, and who needs them.
+# Edit it with `devcluster keep add --process`, `keep list` and `keep remove --process`; each
+# write checks the list, commits it and pushes it, so every machine has it on its next sync.
 """
 TRIES = 4           # pushes before giving up when other machines keep pushing first
 LOCK_WAIT = 600     # seconds to wait for this machine's sync to finish with the config checkout
@@ -46,12 +52,18 @@ def kept_paths(entries, machine, on=None):
     return [os.path.realpath(e["path"]) for e in active(entries, machine, on)]
 
 
-def render(entries, header=HEADER):
-    """keep.toml's text: a comment, then one table per entry, sorted by machine and path."""
+def kept_processes(entries, machine, on=None):
+    """The process signatures this machine's entries keep."""
+    return [e["process"] for e in active(entries, machine, on)]
+
+
+def render(entries, header=HEADER, fields=None, key_field="path"):
+    """keep.toml / keep-processes.toml text: a comment, then one table per entry, sorted."""
+    fields = fields or configs.KEEP_FIELDS
     out = [header.rstrip("\n"), ""]
-    for entry in sorted(entries, key=lambda e: (e["machine"], e["path"])):
+    for entry in sorted(entries, key=lambda e: (e["machine"], e[key_field])):
         out.append("[[keep]]")
-        for key in configs.KEEP_FIELDS:
+        for key in fields:
             value = entry[key]
             if isinstance(value, datetime.date):
                 value = value.isoformat()
@@ -93,6 +105,46 @@ def command(args):
         return _fail("this machine has no devcluster name; say which machine with --machine")
     if machine not in config.machines:
         return _fail(f"there is no machine {machine!r} in the config")
+    proc_sig = getattr(args, "process", None)
+    if proc_sig and args.path:
+        return _fail("give either a folder path or --process, not both")
+    if not proc_sig and not args.path:
+        return _fail("give a folder path or --process SIGNATURE")
+    if proc_sig:
+        sig = proc_sig.strip()
+        if not sig:
+            return _fail("--process signature must be non-empty text")
+        if args.keep_command == "add":
+            until = configs.parse_date(args.until)
+            if until is None:
+                return _fail(f"--until is the last day it's kept, written YYYY-MM-DD; {args.until!r} isn't one")
+            if until < today():
+                return _fail(f"{until} has passed; give the last day it's still needed")
+            entry = {"machine": machine, "process": sig, "who": args.who.strip(), "why": args.why.strip(), "until": until}
+            if not entry["who"] or not entry["why"]:
+                return _fail("say who relies on it (--who) and why (--why)")
+            return write(
+                layout,
+                lambda entries: _add_key(entries, entry, "process"),
+                f"Keep process {sig} on {machine} until {until}: {entry['why']}",
+                f"kept process {sig} on {machine} until {until}",
+                filename=PROCESS_FILE,
+                reader=configs.read_keep_processes,
+                fields=configs.KEEP_PROCESS_FIELDS,
+                key_field="process",
+                default_header=PROCESS_HEADER,
+            )
+        return write(
+            layout,
+            lambda entries: _remove_key(entries, machine, sig, "process"),
+            f"Stop keeping process {sig} on {machine}",
+            f"process {sig} on {machine} is off the keep list",
+            filename=PROCESS_FILE,
+            reader=configs.read_keep_processes,
+            fields=configs.KEEP_PROCESS_FIELDS,
+            key_field="process",
+            default_header=PROCESS_HEADER,
+        )
     path = _path(args.path, machine == here, must_exist=args.keep_command == "add")
     if path is None:
         return _fail(f"{args.path} doesn't exist on this machine" if machine == here else f"{args.path} isn't a full path")
@@ -121,27 +173,40 @@ def _path(text, here, must_exist=True):
 
 
 def _add(entries, entry):
-    rest = [e for e in entries if not (e["machine"] == entry["machine"] and e["path"] == entry["path"])]
+    return _add_key(entries, entry, "path")
+
+
+def _add_key(entries, entry, key_field):
+    rest = [e for e in entries if not (e["machine"] == entry["machine"] and e[key_field] == entry[key_field])]
     return rest + [entry], None
 
 
 def _remove(entries, machine, path):
-    rest = [e for e in entries if not (e["machine"] == machine and e["path"] == path)]
+    return _remove_key(entries, machine, path, "path")
+
+
+def _remove_key(entries, machine, value, key_field):
+    rest = [e for e in entries if not (e["machine"] == machine and e[key_field] == value)]
     if len(rest) == len(entries):
-        return None, f"{path} on {machine} isn't on the keep list"
+        label = f"process {value}" if key_field == "process" else value
+        return None, f"{label} on {machine} isn't on the keep list"
     return rest, None
 
 
 def _list(config, here, args):
     machine = None if args.all else (args.machine or here)
     entries = [e for e in config.keep if machine is None or e["machine"] == machine]
-    if not entries:
+    proc_entries = [e for e in config.keep_processes if machine is None or e["machine"] == machine]
+    if not entries and not proc_entries:
         print(f"Nothing is on the keep list{' for ' + machine if machine else ''}.")
         return 0
     on = today()
     for entry in sorted(entries, key=lambda e: (e["machine"], e["until"], e["path"])):
         state = f"until {entry['until']}" if entry["until"] >= on else f"expired {entry['until']}"
         print(f"{entry['machine']}  {entry['path']}  {state}\n    {entry['who']}: {entry['why']}")
+    for entry in sorted(proc_entries, key=lambda e: (e["machine"], e["until"], e["process"])):
+        state = f"until {entry['until']}" if entry["until"] >= on else f"expired {entry['until']}"
+        print(f"{entry['machine']}  process:{entry['process']}  {state}\n    {entry['who']}: {entry['why']}")
     return 0
 
 
@@ -153,15 +218,17 @@ def _fail(message):
 # Writing the list
 
 
-def write(layout, change, message, done):
-    """Apply `change` to the entries in the config checkout's keep.toml, check the whole config,
-    commit only keep.toml and push. When another machine pushed first, the edit is made again on
+def write(layout, change, message, done, filename=FILE, reader=None, fields=None, key_field="path", default_header=HEADER):
+    """Apply `change` to the entries in the config checkout's keep file, check the whole config,
+    commit only that file and push. When another machine pushed first, the edit is made again on
     top of origin's newest commit, so nothing anyone else pushed is lost and no merge can
     conflict. A push that still fails undoes this machine's commit, so the config checkout never
     holds a commit origin doesn't have (that would stop its next sync).
 
     Inside a cleanup dry run nothing is written: the change is recorded in the run folder's
     would-keep.jsonl, so the dry run's record shows what the run would have kept."""
+    reader = reader or configs.read_keep
+    fields = fields or configs.KEEP_FIELDS
     if os.environ.get("DEVCLUSTER_CLEANUP_DRY_RUN") == "1":
         run_dir = os.environ.get("DEVCLUSTER_CLEANUP_RUN")
         if run_dir:
@@ -176,7 +243,7 @@ def write(layout, change, message, done):
     if held is None:
         return _fail("this machine's sync kept the config checkout busy for 10 minutes; try again")
     try:
-        problem = _ready(git)
+        problem = _ready(git, filename)
         if problem:
             return _fail(problem)
         branch = git.branch()
@@ -184,7 +251,7 @@ def write(layout, change, message, done):
             moved = _catch_up(git, branch)
             if moved:
                 return _fail(moved)
-            outcome = _commit(layout, git, change, message)
+            outcome = _commit(layout, git, change, message, filename, reader, fields, key_field, default_header)
             if isinstance(outcome, str):
                 return _fail(outcome)
             if outcome is False:
@@ -217,14 +284,14 @@ def _wait_for_sync(layout):
         time.sleep(2)
 
 
-def _ready(git):
+def _ready(git, filename=FILE):
     busy = git.operation_in_progress()
     if busy:
         return f"the config checkout is in the middle of {busy}"
     if git.index_locked():
         return "the config checkout is busy (its index is locked)"
-    if git.out("status", "--porcelain", "--", FILE, timeout=120):
-        return f"{FILE} in the config checkout has changes nobody committed; commit or drop them first"
+    if git.out("status", "--porcelain", "--", filename, timeout=120):
+        return f"{filename} in the config checkout has changes nobody committed; commit or drop them first"
     if not git.branch():
         return "the config checkout isn't on a branch"
     return None
@@ -244,50 +311,53 @@ def _catch_up(git, branch):
     return None
 
 
-def _commit(layout, git, change, message):
+def _commit(layout, git, change, message, filename=FILE, reader=None, fields=None, key_field="path", default_header=HEADER):
     """Write the changed list and commit it. False when nothing changed; text when it can't."""
-    path = layout.config / FILE
+    reader = reader or configs.read_keep
+    fields = fields or configs.KEEP_FIELDS
+    path = layout.config / filename
     text = path.read_text() if path.exists() else ""
-    entries, problem = _entries(layout, text)
+    entries, problem = _entries(layout, text, filename, reader)
     if problem:
         return problem
     on = today()
     changed, problem = change([e for e in entries if e["until"] >= on])
     if problem:
         return problem
-    new = render(changed, _header(text))
+    new = render(changed, _header(text) if text.strip() else default_header, fields=fields, key_field=key_field)
     if new == text:
         return False
     path.write_text(new)
     try:
         configs.load(layout.config)
     except configs.ConfigError as error:
-        _restore(git, path, text)
+        _restore(git, path, text, filename)
         return f"the keep list wouldn't be valid: {error.errors[0]}"
-    git.run("add", "--", FILE, timeout=60)
+    git.run("add", "--", filename, timeout=60)
     # A path after -- commits only that file, whatever else someone has staged here.
-    committed = git.run("commit", "--quiet", "-m", message, "--", FILE, timeout=120, env=_identity(layout))
+    committed = git.run("commit", "--quiet", "-m", message, "--", filename, timeout=120, env=_identity(layout))
     if not committed.ok:
-        _restore(git, path, text)
+        _restore(git, path, text, filename)
         return f"couldn't commit the keep list: {committed.first_line()}"
     return True
 
 
-def _entries(layout, text):
+def _entries(layout, text, filename=FILE, reader=None):
+    reader = reader or configs.read_keep
     if not text.strip():
         return [], None
     errors = []
     names = {p.stem for p in (layout.config / "machines").glob("*.toml")}
-    entries = configs.read_keep(layout.config / FILE, names, errors)
+    entries = reader(layout.config / filename, names, errors)
     if errors:
-        return None, f"{FILE} has problems: {errors[0]}"
+        return None, f"{filename} has problems: {errors[0]}"
     return entries, None
 
 
-def _restore(git, path, text):
-    """Put keep.toml back as it was before this write, in the index as well as on disk, so a
+def _restore(git, path, text, filename=FILE):
+    """Put the keep file back as it was before this write, in the index as well as on disk, so a
     failed commit leaves nothing staged to block the next write or the next sync."""
-    git.run("reset", "--quiet", "--", FILE, timeout=60)
+    git.run("reset", "--quiet", "--", filename, timeout=60)
     if text:
         path.write_text(text)
     else:

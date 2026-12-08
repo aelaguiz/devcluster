@@ -26,7 +26,8 @@ import time
 from pathlib import Path
 
 from . import config as configs
-from .keep import kept_paths
+from . import desktop as desktops
+from .keep import kept_paths, kept_processes
 from .paths import Layout, clock, engine_root, now as clock_now
 from .proc import run as run_command
 
@@ -73,7 +74,8 @@ def run(dry_run=False):
 
 def due():
     """Exit 0, saying why, when this machine should be cleaned now rather than tonight: a volume
-    is under its floor, and no run has started in the last EARLY_AFTER. Otherwise exit 1."""
+    is under its floor or swap usage exceeds desktop.toml's swap_trigger, and no run has started
+    in the last EARLY_AFTER. Otherwise exit 1."""
     layout = Layout()
     machine = layout.machine()
     if not machine:
@@ -89,6 +91,17 @@ def due():
         volume["after_free"] = volume.get("before_free")
         if under_floor(volume) is not None:
             under.append(f"{volume['path']} is under its {volume['floor']} floor with {human(volume['after_free'])} free")
+    desktop_cfg = config.desktop_machines.get(machine, {})
+    desktop_mode = desktop_cfg.get("mode", "personal")
+    if desktop_mode != "personal":
+        trigger_text = desktop_cfg.get("swap_trigger")
+        if trigger_text is None:
+            trigger_text = config.desktop.get("swap_trigger", "")
+        trigger = configs.size_bytes(trigger_text) if trigger_text else None
+        if trigger is not None:
+            used_swap = desktops.swap_used_bytes()
+            if used_swap is not None and used_swap >= trigger:
+                under.append(f"swap used ({human(used_swap)}) is over its {trigger_text} trigger")
     if not under:
         return _end("every volume is above its floor", 1)
     last = _last_start(layout.state / "cleanup")
@@ -113,9 +126,11 @@ def _run(layout, config, machine, command, folder, dry_run):
     run_dir = _new_run(folder, started)
     volumes = measure(_volumes(config, machine))
     entries = [e for e in config.keep if e["machine"] == machine and e["until"] >= _today()]
+    proc_entries = [e for e in config.keep_processes if e["machine"] == machine and e["until"] >= _today()]
     kept = [canonical(p) for p in kept_paths(config.keep, machine, _today())]
     (run_dir / "keep.txt").write_text("".join(f"{p}\n" for p in kept_paths(config.keep, machine, _today())))
-    (run_dir / "brief.md").write_text(brief(config, machine, volumes, entries, run_dir, previous, started, timeout, dry_run))
+    (run_dir / "keep-processes.txt").write_text("".join(f"{p}\n" for p in kept_processes(config.keep_processes, machine, _today())))
+    (run_dir / "brief.md").write_text(brief(config, machine, volumes, entries, run_dir, previous, started, timeout, dry_run, proc_entries))
     record = {"machine": machine, "started": started, "dry_run": dry_run, "timeout": timeout, "volumes": volumes}
     _save(run_dir / "result.json", record)
 
@@ -233,8 +248,9 @@ def under_floor(volume):
 # The brief
 
 
-def brief(config, machine, volumes, entries, run_dir, previous, started, timeout, dry_run):
+def brief(config, machine, volumes, entries, run_dir, previous, started, timeout, dry_run, proc_entries=()):
     own = config.cleanup_machines.get(machine, {})
+    desktop_mode = config.desktop_machines.get(machine, {}).get("mode", "personal")
     description = config.machines[machine].description
     reserve = min(600, timeout // 6)
     deadline = started + timeout - reserve
@@ -289,20 +305,32 @@ def brief(config, machine, volumes, entries, run_dir, previous, started, timeout
             lines.append(f"- {entry['path']} until {entry['until']}: {entry['who']}; {entry['why']}")
     else:
         lines.append("Nothing on this machine is on the keep list.")
+    if proc_entries:
+        lines += ["", "Kept processes and apps on this machine:"]
+        for entry in sorted(proc_entries, key=lambda e: e["process"]):
+            lines.append(f"- process `{entry['process']}` until {entry['until']}: {entry['who']}; {entry['why']}")
     lines += [
         "",
         f"`{run_dir / 'keep.txt'}` holds those paths. Add the live work you find, one path per line, "
         "before you remove anything: `devcluster cleanup rm` refuses every path in it and anything that holds one.",
+        f"`{run_dir / 'keep-processes.txt'}` holds kept process signatures for `devcluster cleanup close` (desktop mode: `{desktop_mode}`).",
         "",
-        "When someone needs a folder beyond tonight and nothing shows it (a finished run they are still reading), "
-        "put it on the keep list for them with `devcluster keep add PATH --until YYYY-MM-DD --who WHO --why WHY`.",
+        "When someone needs a folder or process beyond tonight and nothing shows it (a finished run they are still reading, "
+        "or a standing app without a service launcher), put it on the keep list for them with "
+        "`devcluster keep add PATH --until YYYY-MM-DD --who WHO --why WHY` or `devcluster keep add --process SIG ...`.",
         "",
-        "## Removing",
+        "## Removing and closing",
         "",
         "Every deletion goes through `devcluster cleanup rm PATH...`. It refuses a kept path, anything holding one, "
         "a link, a mount, a home folder, a locked linked worktree or anything holding one, and anything outside "
         "the places task folders live, says why, and records "
         "what it removed in `removed.jsonl`. Add `--sudo` for files your user can't remove.",
+        "",
+        "Every leftover process or desktop app close goes through "
+        "`devcluster cleanup close --pid PID --start START --method quit|term --reason WHY [--leak-sig SIG]`. "
+        "It enforces personal/shared machine rules, other-user and core-app guards, kept processes, PID start-time "
+        "verification, live-parent and live-loopback-peer checks, and polite macOS AppKit quits (never SIGTERMing "
+        "a Cocoa app with a window).",
         "",
         "## What to write",
         "",
