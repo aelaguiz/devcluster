@@ -417,6 +417,18 @@ class CleanupCloseGuardsTest(ClusterTest):
         self.assertEqual(bundle_path, "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app")
         self.assertEqual(app_name, "Simulator")
 
+    def test_headless_chrome_is_not_treated_as_gui_window(self):
+        headless = desktop.ProcessInfo(
+            pid=45029, uid=os.getuid(), ppid=1, pgid=45029, rss_kb=100000,
+            start="Tue Dec 8 10:00:00 2026",
+            comm="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            args="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new --user-data-dir=/tmp/pw",
+            exe="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            bundle_path="/Applications/Google Chrome.app", bundle_id="com.google.Chrome", app_name="Google Chrome",
+        )
+        with mock.patch.object(sys, "platform", "darwin"):
+            self.assertFalse(desktop._has_gui_window(headless, {45029}))
+
     def test_swap_trigger_makes_cleanup_due_on_unattended_not_personal(self):
         gib = 1024 ** 3
         with mock.patch.dict(os.environ, {"DEVCLUSTER_HOME": str(self.devbox.dc)}), \

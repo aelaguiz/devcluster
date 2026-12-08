@@ -260,6 +260,10 @@ def _has_gui_window(proc, subtree_pids):
     if sys.platform != "darwin":
         return False
     is_headless_flag = bool(re.search(r"(?:^|\s)--headless(?:=|\s|$)", proc.args)) or "chrome-headless-shell" in proc.exe.lower()
+    if is_headless_flag:
+        # Chromium --headless=new allocates an offscreen virtual NSWindow (layer=0) even when
+        # running purely headlessly; an explicitly headless CLI browser has no user-facing document UI.
+        return False
     pids_json = json.dumps(sorted(subtree_pids))
     script = (
         'ObjC.import("AppKit");\n'
