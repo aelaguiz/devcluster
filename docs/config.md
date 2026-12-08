@@ -295,5 +295,26 @@ Edit it with `devcluster keep` from any machine. Each write checks the list, com
 | Command | What it does |
 |---|---|
 | `devcluster keep add PATH --until YYYY-MM-DD --who WHO --why WHY` | Keeps a folder until a date. On this machine the path is resolved through links and must exist; `--machine NAME` adds one on another machine. Adding a folder that is already there renews it. |
-| `devcluster keep list` | This machine's entries. `--machine NAME` shows another's and `--all` every machine's. Expired entries are marked. |
-| `devcluster keep remove PATH` | Takes a folder off the list |
+| `devcluster keep add --process SIG --until YYYY-MM-DD --who WHO --why WHY` | Keeps processes or apps matching `SIG` (case-insensitive substring of bundle ID, app name, executable path or command line) until a date, stored in `keep-processes.toml`. |
+| `devcluster keep list` | This machine's folder and process entries. `--machine NAME` shows another's and `--all` every machine's. Expired entries are marked. |
+| `devcluster keep remove PATH` | Takes a folder off the list. Pass `--process SIG` instead of `PATH` to take a process off `keep-processes.toml`. |
+
+## desktop.toml
+
+Optional policy for `devcluster cleanup close` and memory-pressure early runs (`devcluster cleanup due`). It is a file of its own so an older engine ignores it.
+
+```toml
+swap_trigger = "8G"
+
+[machines.dev-box]
+mode = "unattended"
+
+[machines.shared-mac]
+mode = "shared"
+agent_app_prefixes = ["~/pod-work/", "/tmp/", "/private/tmp/"]
+
+[machines.laptop]
+mode = "personal"
+```
+
+Machines omitted from `desktop.toml` default to `personal`, where `devcluster cleanup close` refuses every close. On `shared` machines, `--method term` is allowed for windowless orphans (`ppid = 1`, no GUI window, no live loopback TCP peer) and `--method quit` is allowed only for app bundles under `agent_app_prefixes`. `core_apps` (top-level or per-machine) adds extra protected process names or bundle IDs on top of the engine's built-in core allowlist.

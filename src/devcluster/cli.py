@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, cleanup, config as configs, install, keep, status, sync
+from . import __version__, cleanup, config as configs, desktop, install, keep, status, sync
 from .paths import Layout
 
 
@@ -92,27 +92,49 @@ def main(argv=None):
     rm = clean_commands.add_parser("rm", help="remove folders, refusing anything kept, a mount, a home folder or a link")
     rm.add_argument("paths", nargs="+", metavar="PATH")
     rm.add_argument("--sudo", action="store_true", help="remove with sudo -n, for files this user can't remove")
-    clean_commands.add_parser("due", help="exit 0, saying why, when a volume is under its floor and no run started in the last 6 hours")
+    close = clean_commands.add_parser("close", help="close a leftover process or app, enforcing desktop safety guards")
+    close.add_argument("--pid", type=int, required=True, help="process id to close")
+    close.add_argument("--start", required=True, help="process start time from `ps -o lstart=` to prevent PID reuse")
+    close.add_argument("--method", required=True, choices=("quit", "term"), help="polite GUI quit (macOS) or windowless orphan termination")
+    close.add_argument("--reason", required=True, help="short reason the process is leftover")
+    close.add_argument("--leak-sig", default="", help="normalized launcher/app leak signature for upstream tracking")
+    close.add_argument("--allow-peer-pid", type=int, action="append", default=[], help="peer orphan PID also closing in the same batch (must itself have ppid=1)")
+    close.add_argument("--timeout", type=float, default=15.0, help="seconds to wait for polite quit or graceful term (default 15)")
+    close.add_argument("--dry-run", dest="close_dry_run", action="store_true", help="check all guards and record without closing")
+    clean_commands.add_parser("due", help="exit 0, saying why, when a volume is under its floor or swap is high and no run started in the last 6 hours")
 
-    kept = commands.add_parser("keep", help="the folders each machine's cleanup keeps until a date")
+    kept = commands.add_parser("keep", help="the folders and processes each machine's cleanup keeps until a date")
     keep_commands = kept.add_subparsers(dest="keep_command", required=True)
-    add = keep_commands.add_parser("add", help="keep a folder until a date, or renew it")
-    add.add_argument("path", metavar="PATH")
+    add = keep_commands.add_parser("add", help="keep a folder or process until a date, or renew it")
+    add.add_argument("path", nargs="?", metavar="PATH")
+    add.add_argument("--process", metavar="SIGNATURE", help="keep processes/apps matching this signature instead of a folder path")
     add.add_argument("--until", required=True, metavar="YYYY-MM-DD", help="the last day it's needed")
     add.add_argument("--who", required=True, help="who relies on it")
     add.add_argument("--why", required=True, help="what they need it for")
     add.add_argument("--machine", help="the machine it's on (default: this one)")
     listing = keep_commands.add_parser("list", help="show the keep list")
-    listing.add_argument("--machine", help="one machine's folders (default: this one)")
-    listing.add_argument("--all", action="store_true", help="every machine's folders")
-    drop = keep_commands.add_parser("remove", help="take a folder off the keep list")
-    drop.add_argument("path", metavar="PATH")
+    listing.add_argument("--machine", help="one machine's entries (default: this one)")
+    listing.add_argument("--all", action="store_true", help="every machine's entries")
+    drop = keep_commands.add_parser("remove", help="take a folder or process off the keep list")
+    drop.add_argument("path", nargs="?", metavar="PATH")
+    drop.add_argument("--process", metavar="SIGNATURE", help="take a kept process signature off the keep list")
     drop.add_argument("--machine", help="the machine it's on (default: this one)")
 
     args = parser.parse_args(argv)
     if args.command == "cleanup":
         if args.cleanup_command == "rm":
             return cleanup.remove(args.paths, args.sudo, args.dry_run)
+        if args.cleanup_command == "close":
+            return desktop.close(
+                args.pid,
+                args.start,
+                args.method,
+                args.reason,
+                leak_sig=args.leak_sig,
+                allow_peer_pids=args.allow_peer_pid,
+                timeout=args.timeout,
+                dry_run=args.dry_run or args.close_dry_run,
+            )
         if args.cleanup_command == "due":
             return cleanup.due()
         return cleanup.run(args.dry_run)

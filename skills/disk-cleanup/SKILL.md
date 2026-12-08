@@ -68,6 +68,16 @@ When a run removes something it shouldn't have, ask who needed it and why they c
 
 [where-space-goes.md](references/where-space-goes.md) lists where space usually sits on a Mac and on a Linux server. The machine notes add this machine's own places.
 
+## Running apps and browser windows
+
+The same question — what is still alive, and what is left over from ended work — applies to running apps, browsers and dev servers. Leftover apps hold RAM, push machines into swap, and lock build caches or task folders so disk cleanup cannot clear them, so desktop cleanup runs first (before the disk stage) on every run.
+
+- **Distinguish command-line orphans from GUI apps.** For command-line tools (headless browsers, local dev servers, emulators, test runners), `ppid = 1` means the launcher died; combined with age, zero CPU delta and zero live loopback TCP peers (matched by peer PID from `lsof`, never by raw port number), the process is an orphan and can be terminated cleanly as a subtree. For macOS GUI apps, `ppid = 1` means nothing — LaunchServices parents every app opened through Finder, `open`, login restoration or computer use under `launchd`. Judge a GUI app by what is driving it: active build/test children, live loopback peers (such as a CDP browser serving a gateway), booted simulators, or terminal children.
+- **Ask GUI apps politely; never `SIGTERM` an app with a window.** Sending `SIGTERM` to a Cocoa app skips its quit handler and loses unsaved work. Always quit GUI apps with `devcluster cleanup close --method quit` (bounded AppKit `NSRunningApplication.terminate()`). If an app stays open (`refused-quit`, e.g., an unsaved document prompt), leave it open and report it.
+- **Respect machine mode and other users.** Personal machines (`mode = "personal"` or omitted from `desktop.toml`) are never touched. On machines shared with a person (`mode = "shared"`), leave the owner's apps alone (report only) and close only provably agent-owned items: dead-launcher CLI orphans and app bundles launched from agent working paths. Never touch another OS user's processes; report them once if they crowd memory.
+- **Remember standing decisions and keep what stays.** Once you judge an unsettled process (`(pid, start)`) as live, record that decision so later runs do not re-judge the same process every night. For standing services that lack a proper launcher, put them on the keep list (`devcluster keep add --process SIGNATURE --until YYYY-MM-DD --who WHO --why WHY`) with a short date until they get one.
+- **Record why it leaked.** Pass `--leak-sig` (the launcher script, bundle path or flag shape, scrubbed of secrets) to every `devcluster cleanup close`. Cleanup is the backstop; repeat signatures belong to upstream launcher fixes so the number of closes trends down over time.
+
 ## What stays
 
 The list is short, because few things belong on it:
@@ -92,7 +102,7 @@ These hold in every case:
 - **Leave the scripts you write honest.** Most deletions happen inside a loop written minutes earlier. `|| true`, a bare `except`, or an empty default can turn a failed check into a pass nobody sees. Make each path's deletion depend on that path's own evidence, and read the output for skips and errors before you report.
 - **Leave model payloads unread.** Never read, hash, expand or fetch trained model or policy payloads to decide anything. Their manifests, names, dates and links are enough.
 - **Keep secrets off the page.** Never print command lines, environments or credential files. The use checks report process ids and names only.
-- **Stop only exact leftovers.** Stop a process only when you've identified it as a leftover of finished work, by its pid, never by name pattern. Other people's running work stays running.
+- **Stop only exact leftovers through `devcluster cleanup close`.** Stop a process only when you've identified it as a leftover of finished work, by its exact `--pid` and `--start` (`ps -o lstart=`), never by name pattern. `devcluster cleanup close` enforces personal/shared machine rules, other-user and core-app guards, `keep-processes.toml`, live-parent and live-loopback-peer checks, and polite AppKit quits. Never bypass a refusal with `kill` or `pkill`. Other people's running work stays running.
 
 Whether a wrong deletion can be undone depends on the machine. A Mac whose Time Machine backups are current keeps a deleted folder on its backup drive for about a month. A server with no backup loses it for good. The machine notes say which this is. That doesn't change what counts as dead. It means that on a machine with no backup, it's worth looking twice at a large folder you aren't sure about.
 
