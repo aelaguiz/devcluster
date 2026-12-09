@@ -440,6 +440,72 @@ class CleanupCloseGuardsTest(ClusterTest):
             from devcluster import cleanup
             self.assertEqual(cleanup.due(), 1)
 
+    def test_deterministic_swap_run_does_not_block_under_floor_disk_due(self):
+        from devcluster import cleanup
+        gib = 1024 ** 3
+        started = 1_800_000_000.0
+        run_dir = self.devbox.dc / "state" / "cleanup" / "runs" / "20261209T130900Z"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "result.json").write_text(json.dumps({
+            "started": started,
+            "ended": started + 45,
+            "status": "ok",
+            "summary": {"status": "ok", "stage": "deterministic", "said": "above floor"},
+        }))
+        latest = self.devbox.dc / "state" / "cleanup" / "latest"
+        latest.unlink(missing_ok=True)
+        latest.symlink_to(run_dir)
+        # 1 hour later: swap-only trigger is still cooled down by the deterministic run
+        healthy_vol = [{"path": "/", "floor": "10%", "before_free": 20 * gib, "total": 100 * gib}]
+        with mock.patch.dict(os.environ, {"DEVCLUSTER_HOME": str(self.devbox.dc)}), \
+             mock.patch.object(cleanup, "clock_now", return_value=started + 3600), \
+             mock.patch.object(cleanup, "measure", return_value=healthy_vol), \
+             mock.patch.object(desktop, "swap_used_bytes", return_value=10 * gib):
+            self.assertEqual(cleanup.due(), 1)
+        # 1 hour later: disk actually drops under floor (8% < 10%) -> deterministic run does NOT block
+        under_vol = [{"path": "/", "floor": "10%", "before_free": 8 * gib, "total": 100 * gib}]
+        with mock.patch.dict(os.environ, {"DEVCLUSTER_HOME": str(self.devbox.dc)}), \
+             mock.patch.object(cleanup, "clock_now", return_value=started + 3600), \
+             mock.patch.object(cleanup, "measure", return_value=under_vol), \
+             mock.patch.object(desktop, "swap_used_bytes", return_value=0):
+            self.assertEqual(cleanup.due(), 0)
+
+    def test_deep_run_uses_critical_two_hour_cooldown_below_half_floor(self):
+        from devcluster import cleanup
+        gib = 1024 ** 3
+        started = 1_800_000_000.0
+        run_dir = self.devbox.dc / "state" / "cleanup" / "runs" / "20261209T130900Z"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "result.json").write_text(json.dumps({
+            "started": started,
+            "ended": started + 600,
+            "status": "warning",
+            "summary": {"status": "warning", "said": "deep run finished"},
+        }))
+        latest = self.devbox.dc / "state" / "cleanup" / "latest"
+        latest.unlink(missing_ok=True)
+        latest.symlink_to(run_dir)
+        # 3 hours later at 8% free (floor 10%, above half-floor 5%): still blocked by 6h cooldown
+        mild_vol = [{"path": "/", "floor": "10%", "before_free": 8 * gib, "total": 100 * gib}]
+        with mock.patch.dict(os.environ, {"DEVCLUSTER_HOME": str(self.devbox.dc)}), \
+             mock.patch.object(cleanup, "clock_now", return_value=started + 3 * 3600), \
+             mock.patch.object(cleanup, "measure", return_value=mild_vol), \
+             mock.patch.object(desktop, "swap_used_bytes", return_value=0):
+            self.assertEqual(cleanup.due(), 1)
+        # 3 hours later at 4% free (< half-floor 5%): critical 2h cooldown allows immediate retry
+        crit_vol = [{"path": "/", "floor": "10%", "before_free": 4 * gib, "total": 100 * gib}]
+        with mock.patch.dict(os.environ, {"DEVCLUSTER_HOME": str(self.devbox.dc)}), \
+             mock.patch.object(cleanup, "clock_now", return_value=started + 3 * 3600), \
+             mock.patch.object(cleanup, "measure", return_value=crit_vol), \
+             mock.patch.object(desktop, "swap_used_bytes", return_value=0):
+            self.assertEqual(cleanup.due(), 0)
+        # 1 hour later at 4% free: still within 2h critical cooldown
+        with mock.patch.dict(os.environ, {"DEVCLUSTER_HOME": str(self.devbox.dc)}), \
+             mock.patch.object(cleanup, "clock_now", return_value=started + 3600), \
+             mock.patch.object(cleanup, "measure", return_value=crit_vol), \
+             mock.patch.object(desktop, "swap_used_bytes", return_value=0):
+            self.assertEqual(cleanup.due(), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
