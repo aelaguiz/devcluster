@@ -37,10 +37,12 @@ STATUSES = ("ok", "warning", "failed")
 SKILL = engine_root() / "skills" / "disk-cleanup" / "SKILL.md"  # the engine this run is part of
 TASK_PLACES = ("/tmp", "/private/tmp", "/private/var/folders")
 # A volume under its floor starts a run during the day, but not within this long of the last
-# run's start. A run that left it under its floor found everything else there live; some hours
+# deep run's start. A run that left it under its floor found everything else there live; some hours
 # later tasks have ended and there is more to clear, and a machine filling that fast can run
-# out before the night. Asked sooner, a run would only find the same live work again.
+# out before the night. Asked sooner, a run would only find the same live work again. When free
+# space drops below half its floor, retry sooner so a busy host never runs dry waiting out 6 hours.
 EARLY_AFTER = 6 * 3600
+CRITICAL_EARLY_AFTER = 2 * 3600
 
 
 # One run
@@ -74,8 +76,10 @@ def run(dry_run=False):
 
 def due():
     """Exit 0, saying why, when this machine should be cleaned now rather than tonight: a volume
-    is under its floor or swap usage exceeds desktop.toml's swap_trigger, and no run has started
-    in the last EARLY_AFTER. Otherwise exit 1."""
+    is under its floor (and no deep cleanup started within EARLY_AFTER, or CRITICAL_EARLY_AFTER
+    when below half its floor) or swap usage exceeds desktop.toml's swap_trigger (and no run
+    started within EARLY_AFTER). A swap-only or Stage-1-only deterministic run never blocks a
+    later under-floor disk cleanup. Otherwise exit 1."""
     layout = Layout()
     machine = layout.machine()
     if not machine:
@@ -86,11 +90,16 @@ def due():
         return _end(f"the config has problems: {error.errors[0]}", 1)
     if machine not in config.machines or not config.cleanup.get("command", "").strip():
         return _end("no cleanup is set up for this machine", 1)
-    under = []
+    disk_under = []
+    critical = False
     for volume in measure(_volumes(config, machine)):
         volume["after_free"] = volume.get("before_free")
-        if under_floor(volume) is not None:
-            under.append(f"{volume['path']} is under its {volume['floor']} floor with {human(volume['after_free'])} free")
+        floor = under_floor(volume)
+        if floor is not None:
+            disk_under.append(f"{volume['path']} is under its {volume['floor']} floor with {human(volume['after_free'])} free")
+            if volume["after_free"] < floor / 2:
+                critical = True
+    swap_under = []
     desktop_cfg = config.desktop_machines.get(machine, {})
     desktop_mode = desktop_cfg.get("mode", "personal")
     if desktop_mode != "personal":
@@ -101,13 +110,20 @@ def due():
         if trigger is not None:
             used_swap = desktops.swap_used_bytes()
             if used_swap is not None and used_swap >= trigger:
-                under.append(f"swap used ({human(used_swap)}) is over its {trigger_text} trigger")
-    if not under:
+                swap_under.append(f"swap used ({human(used_swap)}) is over its {trigger_text} trigger")
+    if not disk_under and not swap_under:
         return _end("every volume is above its floor", 1)
-    last = _last_start(layout.state / "cleanup")
+    folder = layout.state / "cleanup"
+    if disk_under:
+        cooldown = CRITICAL_EARLY_AFTER if critical else EARLY_AFTER
+        last = _last_deep_start(folder)
+        if last is not None and clock_now() - last < cooldown:
+            return _end(f"{disk_under[0]}, and a run started at {clock(last)}", 1)
+        return _end("; ".join(disk_under + swap_under), 0)
+    last = _last_start(folder)
     if last is not None and clock_now() - last < EARLY_AFTER:
-        return _end(f"{under[0]}, and a run started at {clock(last)}", 1)
-    return _end("; ".join(under), 0)
+        return _end(f"{swap_under[0]}, and a run started at {clock(last)}", 1)
+    return _end("; ".join(swap_under), 0)
 
 
 def _last_start(folder):
@@ -117,6 +133,42 @@ def _last_start(folder):
         return float(json.loads((previous / "result.json").read_text())["started"]) if previous else None
     except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def _last_deep_start(folder):
+    """When the newest non-deterministic (or still-running) cleanup started, or None.
+
+    A completed Stage-1-only run (`summary.stage == "deterministic"`) skipped deep disk cleanup
+    because every volume was above its floor at that time, so it does not consume the cooldown
+    for a later under-floor disk cleanup.
+    """
+    candidates = []
+    runs = folder / "runs"
+    if runs.is_dir():
+        for entry in runs.iterdir():
+            if entry.is_dir() and not entry.is_symlink():
+                candidates.append(entry)
+    previous = _previous(folder)
+    if previous and previous not in candidates:
+        candidates.append(previous)
+    newest = None
+    for path in candidates:
+        try:
+            record = json.loads((path / "result.json").read_text())
+            started = float(record["started"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        summary = record.get("summary")
+        is_deterministic_skip = (
+            record.get("ended") is not None
+            and isinstance(summary, dict)
+            and summary.get("stage") == "deterministic"
+        )
+        if is_deterministic_skip:
+            continue
+        if newest is None or started > newest:
+            newest = started
+    return newest
 
 
 def _run(layout, config, machine, command, folder, dry_run):
