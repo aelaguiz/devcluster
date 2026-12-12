@@ -115,8 +115,8 @@ def due():
         return _end("every volume is above its floor", 1)
     folder = layout.state / "cleanup"
     if disk_under:
-        cooldown = CRITICAL_EARLY_AFTER if critical else EARLY_AFTER
-        last = _last_deep_start(folder)
+        last, met_floors = _last_deep_run(folder)
+        cooldown = CRITICAL_EARLY_AFTER if critical or met_floors else EARLY_AFTER
         if last is not None and clock_now() - last < cooldown:
             return _end(f"{disk_under[0]}, and a run started at {clock(last)}", 1)
         return _end("; ".join(disk_under + swap_under), 0)
@@ -135,12 +135,16 @@ def _last_start(folder):
         return None
 
 
-def _last_deep_start(folder):
-    """When the newest non-deterministic (or still-running) cleanup started, or None.
+def _last_deep_run(folder):
+    """When the newest non-deterministic (or still-running) cleanup started, or None, and whether
+    it ended with every volume at or above its floor.
 
     A completed Stage-1-only run (`summary.stage == "deterministic"`) skipped deep disk cleanup
     because every volume was above its floor at that time, so it does not consume the cooldown
-    for a later under-floor disk cleanup.
+    for a later under-floor disk cleanup. A deep run that ended with every floor met cleared
+    what it could and left room: a volume under its floor again since then filled with new work,
+    so it waits CRITICAL_EARLY_AFTER rather than EARLY_AFTER. A run that ended still under a
+    floor found everything else there live, so the next one keeps the longer wait.
     """
     candidates = []
     runs = folder / "runs"
@@ -151,7 +155,7 @@ def _last_deep_start(folder):
     previous = _previous(folder)
     if previous and previous not in candidates:
         candidates.append(previous)
-    newest = None
+    newest, newest_record = None, None
     for path in candidates:
         try:
             record = json.loads((path / "result.json").read_text())
@@ -167,8 +171,19 @@ def _last_deep_start(folder):
         if is_deterministic_skip:
             continue
         if newest is None or started > newest:
-            newest = started
-    return newest
+            newest, newest_record = started, record
+    if newest is None:
+        return None, False
+    return newest, _met_floors(newest_record)
+
+
+def _met_floors(record):
+    """Whether a finished run ended with every volume it measured at or above its floor."""
+    if record.get("ended") is None:
+        return False
+    volumes = record.get("volumes") or []
+    measured = [v for v in volumes if not v.get("missing") and v.get("floor") and v.get("after_free") is not None]
+    return bool(measured) and all(under_floor(v) is None for v in measured)
 
 
 def _run(layout, config, machine, command, folder, dry_run):

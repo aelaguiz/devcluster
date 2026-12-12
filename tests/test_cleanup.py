@@ -215,6 +215,29 @@ class Run(CleanupTest):
         self.assertIn(f"and a run started at {time.strftime('%H:%M', time.localtime(started))}", due.stdout)
         self.assertEqual(laptop.run("cleanup", "due", now=started + 7 * 3600).returncode, 0)
 
+    def test_after_a_run_that_met_every_floor_a_new_crossing_waits_two_hours(self):
+        laptop = self.cluster(cleanup='command = \'"$HOME/agent"\'\n[machines.laptop]\nfloors = { "/" = "100%" }\n')
+        self.agent(laptop)
+        started = time.time()
+        laptop.run("cleanup", now=started)
+        result = self.latest(laptop) / "result.json"
+        record = json.loads(result.read_text())
+        for volume in record["volumes"]:
+            volume["after_free"] = volume["total"]
+        result.write_text(json.dumps(record))
+        self.assertEqual(laptop.run("cleanup", "due", now=started + 3600).returncode, 1)
+        self.assertEqual(laptop.run("cleanup", "due", now=started + 3 * 3600).returncode, 0)
+
+    def test_a_run_that_ended_under_its_floor_still_waits_six_hours(self):
+        disk = os.statvfs("/")
+        floor = int(disk.f_bavail * disk.f_frsize * 1.5)  # under the floor, but not under half of it
+        laptop = self.cluster(cleanup=f'command = \'"$HOME/agent"\'\n[machines.laptop]\nfloors = {{ "/" = "{floor // 1024}K" }}\n')
+        self.agent(laptop)
+        started = time.time()
+        laptop.run("cleanup", now=started)
+        self.assertEqual(laptop.run("cleanup", "due", now=started + 3 * 3600).returncode, 1)
+        self.assertEqual(laptop.run("cleanup", "due", now=started + 7 * 3600).returncode, 0)
+
     def test_not_due_while_every_volume_is_above_its_floor(self):
         laptop = self.cluster(cleanup='command = \'"$HOME/agent"\'\n[machines.laptop]\nfloors = { "/" = "1K" }\n')
         due = laptop.run("cleanup", "due")
