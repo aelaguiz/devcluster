@@ -345,13 +345,13 @@ def _digest(content):
     return hashlib.sha256(content).hexdigest()
 
 
-def _write(path, content):
+def _write(path, content, mode=0o644):
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.devcluster-")
     try:
         with os.fdopen(handle, "wb") as out:
             out.write(content)
-        os.chmod(temporary, 0o644)
+        os.chmod(temporary, mode)
         os.replace(temporary, path)
     except BaseException:
         if os.path.exists(temporary):
@@ -371,8 +371,10 @@ def sync_file(item, ctx):
     source = ctx.config.root / item.get("source")
     try:
         content = source.read_bytes()
+        source_exec = bool(source.stat().st_mode & 0o100)
     except OSError:
         return result(item, FAILED, f"{item.get('source')} isn't in the config")
+    desired_mode = 0o755 if source_exec else 0o644
     digest = _digest(content)
     written = ctx.mem(item).setdefault("written", {})
     notes, blocked, changed = [], [], False
@@ -385,6 +387,13 @@ def sync_file(item, ctx):
         current = target.read_bytes() if target.is_file() else None
         if current == content:
             written[label] = digest
+            if source_exec and not (target.stat().st_mode & 0o100):
+                if ctx.dry_run:
+                    notes.append(f"would update mode on {label}")
+                    continue
+                os.chmod(target, desired_mode)
+                notes.append(f"updated mode on {label}")
+                changed = True
             continue
         if current is not None and label in written and written[label] != _digest(current):
             blocked.append(f"{label} was edited here since devcluster wrote it, so it was left alone")
@@ -403,7 +412,7 @@ def sync_file(item, ctx):
             notes.append(f"moved {label} aside to {backup.name} and wrote the config's copy")
         else:
             notes.append(f"updated {label}" if current is not None else f"wrote {label}")
-        _write(target, content)
+        _write(target, content, desired_mode)
         written[label] = digest
         changed = True
 

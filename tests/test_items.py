@@ -609,3 +609,60 @@ class Files(ClusterTest):
         self.laptop.sync()
         memory = json.loads((self.laptop.dc / "state" / "items.json").read_text())
         self.assertIn("~/.codex/AGENTS.md", memory["file:rules"]["written"])
+
+    def test_executable_source_preserves_mode_across_writes_updates_and_repairs(self):
+        from .fakes import git
+        import stat
+
+        checkout = self.world.work / "config"
+        cluster = (checkout / "cluster.toml").read_text()
+        self.world.commit(
+            "config",
+            {
+                "cluster.toml": cluster
+                + '\n[[file]]\nname = "hook"\nsource = "files/hook"\ntargets = ["~/.config/hooks/env"]\n',
+                "files/hook": "#!/usr/bin/env bash\necho v1\n",
+            },
+            message="Add hook file",
+        )
+        (checkout / "files/hook").chmod(0o755)
+        git(checkout, "add", "files/hook")
+        git(checkout, "commit", "--quiet", "-m", "Mark hook executable")
+        git(checkout, "push", "--quiet", "origin", "HEAD")
+
+        self.laptop.sync()
+        target = self.laptop.path(".config/hooks/env")
+        self.assertState(self.laptop, "hook", "changed", "wrote ~/.config/hooks/env")
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE(self.laptop.path(".codex/AGENTS.md").stat().st_mode), 0o644)
+
+        # Updating executable source content preserves executable mode atomically.
+        self.world.commit("config", {"files/hook": "#!/usr/bin/env bash\necho v2\n"})
+        self.laptop.sync()
+        self.assertState(self.laptop, "hook", "changed", "updated ~/.config/hooks/env")
+        self.assertEqual(target.read_text(), "#!/usr/bin/env bash\necho v2\n")
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o755)
+
+        # An already-executable private mode (0700) is kept without unnecessary churn.
+        target.chmod(0o700)
+        self.laptop.sync()
+        self.assertState(self.laptop, "hook", "ok")
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o700)
+
+        # A matching-bytes target stripped to 0644 is detected on dry-run and repaired on sync.
+        target.chmod(0o644)
+        self.laptop.sync("--dry-run")
+        self.assertState(self.laptop, "hook", "would-change", "would update mode on ~/.config/hooks/env")
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
+        self.laptop.sync()
+        self.assertState(self.laptop, "hook", "changed", "updated mode on ~/.config/hooks/env")
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o755)
+        self.laptop.sync()
+        self.assertState(self.laptop, "hook", "ok")
+
+        # Matching-bytes non-executable source does not strip an existing local +x bit.
+        rules_target = self.laptop.path(".codex/AGENTS.md")
+        rules_target.chmod(0o755)
+        self.laptop.sync()
+        self.assertState(self.laptop, "rules", "ok")
+        self.assertEqual(stat.S_IMODE(rules_target.stat().st_mode), 0o755)
