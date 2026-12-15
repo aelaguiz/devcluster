@@ -41,6 +41,25 @@ class Tools(ClusterTest):
         self.assertEqual(self.laptop.path(".skills/skill.txt").read_text(), "v2\n")
         self.assertEqual(self.installs(), 2)
 
+    def test_a_fetch_that_loses_a_ref_lock_to_another_git_is_tried_again(self):
+        # An agent's fetch in a worktree of the checkout holds the lock on origin/main at that moment.
+        self.start()
+        repo = self.laptop.path("tools/skills")
+        lock = repo / ".git/refs/remotes/origin/main.lock"
+        path = wrap_git(self.laptop, f'*" -C {repo} fetch "*', before=f'touch "{lock}"', after=f'rm -f "{lock}"')
+        new = self.world.commit("skills", {"skill.txt": "v2\n"})
+        self.laptop.sync(PATH=path)
+        self.assertState(self.laptop, "skills", "changed", "ran its install")
+        self.assertEqual(self.laptop.git("tools/skills", "rev-parse", "HEAD"), new)
+
+    def test_a_ref_lock_that_stays_held_is_reported(self):
+        self.start()
+        repo = self.laptop.path("tools/skills")
+        (repo / ".git/refs/remotes/origin/main.lock").touch()
+        self.world.commit("skills", {"skill.txt": "v2\n"})
+        self.laptop.sync()
+        self.assertState(self.laptop, "skills", "failed", "couldn't fetch from origin")
+
     def test_failed_install_backs_off_then_retries_on_a_new_commit(self):
         self.world.commit("skills", {"install.sh": "#!/bin/sh\necho broken >&2\nexit 3\n"})
         self.start()

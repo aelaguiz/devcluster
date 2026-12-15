@@ -35,6 +35,18 @@ ROUNDS = 3  # tries at pushing when origin keeps moving
 FAST_FORWARD = ("merge", "--ff-only", "--quiet", "--no-overwrite-ignore", "--no-autostash")
 
 
+def _fetch(git, *refs, timeout):
+    """Fetch from origin. Another git working in the same repository, such as an agent fetching in
+    a worktree of this checkout, can update a ref between this fetch reading it and locking it.
+    Git then fails with "cannot lock ref", and the next fetch succeeds. So that one failure is
+    tried once more here, where it would otherwise cost the item a whole run."""
+    fetched = git.run("fetch", "--quiet", *refs, timeout=timeout)
+    if not fetched.ok and not fetched.timed_out and "cannot lock ref" in fetched.err:
+        time.sleep(1)
+        fetched = git.run("fetch", "--quiet", *refs, timeout=timeout)
+    return fetched
+
+
 def sync_repo(item, ctx):
     path = expand(item.get("path"))
     branch = item.get("branch", "main")
@@ -73,7 +85,7 @@ def sync_command(item, ctx, git, branch, timeout, done):
     what the command did by comparing the branch and origin before and after it, and adds that
     to done. Returns a result when the run stops here, otherwise None."""
     def fetch():
-        return git.run("fetch", "--quiet", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}", timeout=timeout)
+        return _fetch(git, "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}", timeout=timeout)
 
     fetched = fetch()
     if not fetched.ok:
@@ -134,7 +146,7 @@ def exchange(item, ctx, git, branch, timeout, done):
     what this machine has, and merge them when both have commits and the merge is clean. Adds
     what it did to done. Returns a result when the run stops here, otherwise None."""
     for _ in range(ROUNDS):
-        fetched = git.run("fetch", "--quiet", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}", timeout=timeout)
+        fetched = _fetch(git, "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}", timeout=timeout)
         if not fetched.ok:
             return result(item, FAILED, _prefix(done, f"couldn't fetch from origin: {fetched.first_line()}"), tail(fetched.err))
         local = git.rev(f"refs/heads/{branch}")
@@ -234,7 +246,7 @@ def sync_tool(item, ctx):
     problem = _preflight(item, path, git)
     if problem:
         return problem
-    fetched = git.run("fetch", "--quiet", "--tags", "origin", "+refs/heads/*:refs/remotes/origin/*", timeout=timeout)
+    fetched = _fetch(git, "--tags", "origin", "+refs/heads/*:refs/remotes/origin/*", timeout=timeout)
     if not fetched.ok:
         return result(item, FAILED, f"couldn't fetch from origin: {fetched.first_line()}", tail(fetched.err))
 
