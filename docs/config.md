@@ -254,6 +254,8 @@ The last line appears in `devcluster status`. `devcluster cleanup due` exits 0 o
 | `machines.NAME.notes` | optional | Same restriction on this machine only. |
 | `machines.NAME.floors` | root volume only | Volumes and free-space thresholds, for example `{"/" = "150G", "/data" = "10%"}`. A missing volume raises a warning. |
 
+On machines scheduled for `disk-cleanup`, normal sync reports current disk warnings independently of the last run. They do not trigger repairs or cleanup. The optional `verify-volume.py` in the config root checks a mounted non-root volume before measurement. The engine runs it with Python and passes the machine name and mount path. Exit 0 accepts the drive, 3 means absent and 4 indicates a wrong drive. Any other error makes the volume unreadable. A wrong drive fails the cleanup run. The cleanup command must also verify the drive before use.
+
 ### Command contract
 
 When upgrading from a command that reads a brief, replace the command and remove its notes settings together. The engine runs one cleanup at a time on a machine. It sets `DEVCLUSTER_CLEANUP_PROTOCOL=2`, `DEVCLUSTER_MACHINE` and `DEVCLUSTER_CLEANUP_RUN`. A preview also sets `DEVCLUSTER_CLEANUP_DRY_RUN=1`. The program must honor preview mode and perform no deletions or process closures. Standard input is `/dev/null`.

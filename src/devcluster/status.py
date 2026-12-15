@@ -6,7 +6,7 @@ import time
 
 from .git import Git
 from .paths import now
-from .results import BLOCKED, BUSY, CHANGED, FAILED, LABELS, OK, STATES, WOULD_CHANGE
+from .results import BLOCKED, BUSY, CHANGED, FAILED, LABELS, OK, STATES, WARNING, WOULD_CHANGE
 
 PREFIX = "status/"
 FILE = "status.json"
@@ -99,8 +99,9 @@ def _ago(seconds):
 
 
 def _tally_text(tally):
-    order = (BLOCKED, FAILED, BUSY, WOULD_CHANGE, CHANGED, OK)
-    words = {OK: "OK", CHANGED: "updated", WOULD_CHANGE: "would change", BLOCKED: "need you", FAILED: "failed", BUSY: "busy"}
+    order = (BLOCKED, FAILED, WARNING, BUSY, WOULD_CHANGE, CHANGED, OK)
+    words = {OK: "OK", CHANGED: "updated", WOULD_CHANGE: "would change", BLOCKED: "need you", FAILED: "failed",
+             WARNING: "warning" if tally.get(WARNING) == 1 else "warnings", BUSY: "busy"}
     if tally.get(BLOCKED) == 1:
         words[BLOCKED] = "needs you"
     parts = [f"{tally[state]} {words[state]}" for state in order if tally.get(state)]
@@ -128,7 +129,8 @@ def render(reports, machines, stale_after, note=None, show_all=False, clock=None
     lines = ["  ".join(row[i].ljust(widths[i]) for i in range(3)) + "  " + row[3] for row in rows]
     lines[0:1] = [lines[0], "  ".join("-" * w for w in widths) + "  " + "-----"]
 
-    sections = [(BLOCKED, "Needs you"), (FAILED, "Failed"), (BUSY, "Busy"), (WOULD_CHANGE, "Would change (dry run)")]
+    sections = [(BLOCKED, "Needs you"), (FAILED, "Failed"), (WARNING, "Warnings"),
+                (BUSY, "Busy"), (WOULD_CHANGE, "Would change (dry run)")]
     if show_all:
         sections += [(CHANGED, "Updated"), (OK, "OK")]
     errors = [(name, error) for name in names for error in (reports.get(name) or {}).get("errors", [])]

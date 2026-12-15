@@ -16,7 +16,7 @@ from .git import Git, version_text
 from .items import HANDLERS
 from .paths import Layout, clock, now
 from .proc import tail
-from .results import BLOCKED, FAILED, ItemResult
+from .results import BLOCKED, FAILED, WARNING, ItemResult
 
 CARRY = "DEVCLUSTER_CARRY"  # results handed to the new engine after it updates itself
 
@@ -116,6 +116,15 @@ def run(dry_run=False, only=None, publish=True, quiet=False, argv=None):
                 results += fixer.after(plan, results)
             except Exception:
                 results.append(ItemResult("fixer", machine, FAILED, "devcluster hit an internal error in its fixer", tail(traceback.format_exc())))
+        # Disk warnings are observations, never candidates for the fixer.
+        if (not only or "disk-cleanup" in only) and any(
+                item.kind == "nightly" and item.name == "disk-cleanup" for item in plan):
+            try:
+                from .cleanup import disk_health
+                results.extend(list(disk_health(config, machine)))
+            except Exception:
+                results.append(ItemResult("disk", machine, WARNING, "could not check disk health",
+                                          tail(traceback.format_exc())))
         _save_json(layout.state / "items.json", memory)
 
     report["mode"] = "dry-run" if dry else "on"

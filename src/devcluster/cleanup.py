@@ -23,6 +23,7 @@ from . import desktop as desktops
 from .keep import kept_processes
 from .paths import Layout, clock, engine_root, now as clock_now
 from .proc import run as run_command
+from .results import ItemResult, OK, WARNING
 
 TIMEOUT = 5400        # seconds a cleanup may take, by default
 KEEP_DAYS = 14        # days a run's folder stays, by default
@@ -111,18 +112,22 @@ def _run(config, machine, command, folder, dry_run):
     timeout = config.cleanup.get("timeout", TIMEOUT)
     started = clock_now()
     run_dir = _new_run(folder, started)
-    volumes = measure(_volumes(config, machine))
+    volumes = measure(_volumes(config, machine), config.root / "verify-volume.py", machine)
     (run_dir / "keep-processes.txt").write_text("".join(f"{p}\n" for p in kept_processes(config.keep_processes, machine, _today())))
     record = {"machine": machine, "started": started, "dry_run": dry_run, "timeout": timeout, "volumes": volumes}
     _save(run_dir / "result.json", record)
 
     code, timed_out = _invoke(command, run_dir, machine, timeout, dry_run)
     summary, problem = read_summary(run_dir / "summary.json")
-    after = measure(_volumes(config, machine))
+    after = measure(_volumes(config, machine), config.root / "verify-volume.py", machine)
     for volume, later in zip(volumes, after):
         volume["after_free"] = later.get("before_free")
         if later.get("missing"):
             volume["missing"] = True
+        if later.get("wrong_drive"):
+            volume["wrong_drive"] = True
+        if later.get("unreadable"):
+            volume["unreadable"] = True
     if timed_out:
         problem = f"stopped after {_span(timeout)}" + ("" if summary else ", before it wrote its summary")
     elif summary is None:
@@ -211,24 +216,65 @@ def _volumes(config, machine):
     return [{"path": path, "floor": floor} for path, floor in floors.items()]
 
 
-def measure(volumes):
+def measure(volumes, verifier=None, machine=None):
     """Each volume with its free and total bytes as the engine sees them now. A volume that
     isn't a mount (a drive that is missing) is marked so instead of measuring what is under it."""
+    verify = verifier is not None and verifier.is_file()
+    mounted = None
+    if sys.platform == "darwin" and any(v["path"] != "/" for v in volumes):
+        # Looking up an absent /Volumes path from launchd can prompt for access.
+        try:
+            listing = subprocess.check_output(["/sbin/mount"], text=True, timeout=10)
+            mounted = {row.partition(" on ")[2].rsplit(" (", 1)[0] for row in listing.splitlines()}
+        except (OSError, UnicodeError, subprocess.SubprocessError):
+            mounted = set()
     measured = []
     for volume in volumes:
         entry = dict(volume)
         path = entry["path"]
-        if path != "/" and not os.path.ismount(path):
-            entry["missing"] = True
-        else:
-            try:
+        try:
+            if path != "/":
+                if mounted is not None and not mounted:
+                    entry.update(missing=True, unreadable=True)
+                elif (path not in mounted if mounted is not None else not os.path.ismount(path)):
+                    entry["missing"] = True
+                elif verify:
+                    result = subprocess.run([sys.executable, "-B", str(verifier), machine, path],
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+                    if result.returncode:
+                        entry["missing"] = True
+                        if result.returncode == 4:
+                            entry["wrong_drive"] = True
+                        elif result.returncode != 3:
+                            entry["unreadable"] = True
+            if not entry.get("missing"):
                 stats = os.statvfs(path)
                 entry["before_free"] = stats.f_bavail * stats.f_frsize
                 entry["total"] = stats.f_blocks * stats.f_frsize
-            except OSError:
-                entry["missing"] = True
+        except (OSError, subprocess.SubprocessError):
+            entry.update(missing=True, unreadable=True)
         measured.append(entry)
     return measured
+
+
+def disk_health(config, machine):
+    """Report current conditions independently of the last scheduled run.
+
+    Only publish transitions. Including changing byte counts here would cause
+    an otherwise identical status to be pushed on every sync.
+    """
+    for volume in measure(_volumes(config, machine), config.root / "verify-volume.py", machine):
+        path = volume["path"]
+        if volume.get("wrong_drive"):
+            yield ItemResult("disk", path, WARNING, "mounted drive has the wrong identity")
+        elif volume.get("unreadable"):
+            yield ItemResult("disk", path, WARNING, "cannot read disk space")
+        elif volume.get("missing"):
+            yield ItemResult("disk", path, WARNING, "drive is not mounted")
+        elif under_floor(dict(volume, after_free=volume["before_free"])) is not None:
+            yield ItemResult("disk", path, WARNING, f"free space below {volume['floor']}")
+        else:
+            yield ItemResult("disk", path, OK, "mounted with enough free space")
 
 
 def under_floor(volume):
@@ -319,7 +365,12 @@ def report(volumes, summary, problem, dry_run, would):
         head = _freed(volumes)
     notes = []
     for volume in volumes:
-        if volume.get("missing"):
+        if volume.get("wrong_drive"):
+            notes.append(f"{volume['path']} has the wrong drive mounted")
+            status = "failed"
+        elif volume.get("unreadable"):
+            notes.append(f"{volume['path']} free space could not be read")
+        elif volume.get("missing"):
             notes.append(f"{volume['path']} isn't mounted, so it wasn't cleaned")
         else:
             floor = under_floor(volume)

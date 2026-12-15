@@ -8,14 +8,16 @@ WOULD_CHANGE = "would-change"  # dry run: devcluster would change it
 BLOCKED = "blocked"            # it can't be changed safely; a person has to look
 FAILED = "failed"              # a command failed; a later run retries it
 BUSY = "busy"                  # something else was using it; the next run retries it
+WARNING = "warning"            # visible in status, no repair or retry
 
-STATES = (OK, CHANGED, WOULD_CHANGE, BLOCKED, FAILED, BUSY)
+STATES = (OK, CHANGED, WOULD_CHANGE, BLOCKED, FAILED, WARNING, BUSY)
 LABELS = {
     OK: "OK",
     CHANGED: "Updated",
     WOULD_CHANGE: "Would change",
     BLOCKED: "Needs you",
     FAILED: "Failed",
+    WARNING: "Warning",
     BUSY: "Busy",
 }
 
