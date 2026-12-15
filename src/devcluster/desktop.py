@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import config as configs
-from .keep import kept_paths
+from .keep import kept_processes
 from .paths import Layout, now as clock_now
 
 DEFAULT_CORE_APPS = {
@@ -467,11 +467,7 @@ def _terminate_subtree(proc, table, timeout):
 
 
 def _kept_process_signatures(config, machine, run_dir):
-    sigs = []
-    on = _today()
-    for entry in config.keep_processes:
-        if entry["machine"] == machine and entry["until"] >= on:
-            sigs.append(entry["process"])
+    sigs = kept_processes(config.keep_processes, machine, _today())
     if run_dir:
         try:
             lines = Path(run_dir, "keep-processes.txt").read_text().splitlines()
@@ -626,22 +622,6 @@ def close(pid, start, method, reason, leak_sig="", allow_peer_pids=(), timeout=1
     if keep_hit:
         print(f"refused, it's kept ({keep_hit}): pid {pid}")
         return 1
-
-    # Also honor folder keeps (keep.toml): a process running from or inside a kept folder stays.
-    kept_folders = kept_paths(config.keep, machine, _today())
-    if kept_folders:
-        check_paths = [p for p in (proc.exe, proc.cwd, proc.bundle_path) if p]
-        for folder in kept_folders:
-            root = os.path.realpath(folder).rstrip("/")
-            for target in check_paths:
-                real_t = os.path.realpath(target)
-                if sys.platform == "darwin":
-                    if real_t.casefold() == root.casefold() or real_t.casefold().startswith(root.casefold() + "/"):
-                        print(f"refused, it runs from a kept folder ({folder}): pid {pid}")
-                        return 1
-                elif real_t == root or real_t.startswith(root + "/"):
-                    print(f"refused, it runs from a kept folder ({folder}): pid {pid}")
-                    return 1
 
     if mode == "shared" and method == "quit":
         prefixes = machine_cfg.get("agent_app_prefixes", ())

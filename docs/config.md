@@ -7,8 +7,8 @@ cluster.toml          what every machine gets
 machines/NAME.toml    one file per machine; the file name is the machine's name
 files/                files that [[file]] items put in place
 fixer.toml            optional: the agent that fixes stuck items, and how to reach you
-cleanup.toml          optional: the agent that runs the nightly disk cleanup, and each machine's floors and notes
-keep.toml             optional: folders each machine's cleanup keeps until a date; edit it with devcluster keep
+cleanup.toml          optional: the nightly cleanup command and volume thresholds
+keep-processes.toml   optional: process and app exemptions for desktop cleanup
 ```
 
 Check a config before you push it:
@@ -192,7 +192,7 @@ A command that runs once a night on each machine, such as Git's maintenance on t
 
 The first run inside the hours starts the command in the background, so a long run doesn't hold up syncing, and later runs report how it went: running, how long it took and its last line, or what it exited with. It runs once a night. A machine that sleeps through the hours skips that night instead of running the next morning while someone may be using it. A failed run shows in `devcluster status` until the next night's run. Its output is in `~/.devcluster/state/nightly/NAME/log`.
 
-`early` is for work that can't always wait for the night, such as a disk cleanup on a machine whose disk fills during the day. It runs often, so it should be quick and decide for itself how often a run is worth starting. A run that started within `timeout` of the night's hours counts as that night's.
+`early` is for work that can't always wait for the night, such as desktop cleanup when swap usage is high. It runs often, so it should be quick and decide for itself how often a run is worth starting. A run that started within `timeout` of the night's hours counts as that night's.
 
 ## machines/NAME.toml
 
@@ -200,7 +200,7 @@ The first run inside the hours starts the command in the background, so a long r
 |---|---|---|
 | `mode` | `"dry-run"` | `"on"` to sync for real. In dry run, devcluster reports what it would change and changes nothing, apart from updating itself and its config checkout. |
 | `os` | none | `"macos"` or `"linux"`, for your own reference |
-| `description` | none | What the machine is for. The disk cleanup's brief quotes it. |
+| `description` | none | What the machine is for. |
 | `engine` | none | A devcluster version for this machine only, so a new version can be tried on one machine first |
 | `skip` | none | Names of items in cluster.toml that don't apply here |
 
@@ -233,9 +233,7 @@ One agent runs on a machine at a time, and none runs on a machine in dry run or 
 
 ## cleanup.toml
 
-The disk cleanup is one run on each machine, done by an agent following [skills/disk-cleanup](../skills/disk-cleanup/SKILL.md). Almost everything that fills these disks is left over from tasks whose agents are gone, so the agent looks for signs of life (something runs from it, something points at it, someone worked in it lately, or it's on the keep list) and clears the rest. [The cleanup plan](plans/cleanup.md) explains it.
-
-`devcluster cleanup` runs it once, in the foreground. To run it each night, add a nightly item, with a `timeout` longer than the cleanup's own so the nightly limit never stops it first:
+Run `devcluster cleanup` for one foreground run or `devcluster cleanup --dry-run` for a preview. The private config supplies the cleanup program. The fleet’s global instructions describe where to save work. For nightly runs, set a timeout longer than the command’s own timeout.
 
 ```toml
 [[nightly]]
@@ -245,59 +243,44 @@ timeout = 6000
 early = "devcluster cleanup due"
 ```
 
-Its last line, what it freed or why it failed, is what `devcluster status` shows. `devcluster cleanup due` exits 0 when a volume is under its floor and no run has started in the last six hours, so with it as `early`, a disk that fills during the day is cleaned that day. Six hours keeps a disk that is full of live work from being searched over and over: the run before found it live, and hours later tasks have ended. Without this file, or without `command`, `devcluster cleanup` fails and says so. It is a file of its own so a machine still on an older engine ignores it.
+The last line appears in `devcluster status`. `devcluster cleanup due` exits 0 only when an eligible machine reaches its [swap trigger](#desktoptoml). After any run starts, the trigger waits six hours before it can fire again. Low free space only affects the report.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `command` | none | The agent. It runs through `/bin/sh` with the brief on standard input, in the run's folder. It must run unattended and exit when done. |
-| `timeout` | `5400` | Seconds the agent may run before it and everything it started are stopped |
-| `keep_days` | `14` | Days a run's folder stays |
-| `notes` | none | A file in the config repo with facts that hold on every machine. The brief lists it before the machine's own notes. |
+| `command` | required | Unattended command run through `/bin/sh` in a new run directory. |
+| `timeout` | `5400` | Seconds before the engine stops the process group. |
+| `keep_days` | `14` | After a successful live run or a live run with warnings, discard run history older than this many days. |
+| `notes` | optional | Legacy file reference. Sync accepts this setting, but cleanup refuses to start while it is present. |
+| `machines.NAME.notes` | optional | Same restriction on this machine only. |
+| `machines.NAME.floors` | root volume only | Volumes and free-space thresholds, for example `{"/" = "150G", "/data" = "10%"}`. A missing volume raises a warning. |
 
-Each `[machines.NAME]` table holds what is particular to one machine:
+### Command contract
 
-| Key | Default | Meaning |
-|---|---|---|
-| `notes` | none | A file in the config repo saying what is special about this machine: its drives, what serves from where, the links that mark a live store, where task output piles up. |
-| `floors` | `{"/" = none}` | The volumes to measure and the free space each should keep, as a size (`"150G"`) or a share of the volume (`"10%"`). A run that ends below a floor reports a warning. A volume that isn't mounted is skipped and named. |
+When upgrading from a command that reads a brief, replace the command and remove its notes settings together. The engine runs one cleanup at a time on a machine. It sets `DEVCLUSTER_CLEANUP_PROTOCOL=2`, `DEVCLUSTER_MACHINE` and `DEVCLUSTER_CLEANUP_RUN`. A preview also sets `DEVCLUSTER_CLEANUP_DRY_RUN=1`. The program must honor preview mode and perform no deletions or process closures. Standard input is `/dev/null`.
 
-Each run gets a folder in `~/.devcluster/state/cleanup/runs/`, and `~/.devcluster/state/cleanup/latest` points at the newest. The engine writes `brief.md`, `keep.txt` (this machine's kept paths, which the agent adds its live work to) and `result.json` (free space it measured itself before and after, and the outcome). The agent writes `summary.json`:
+The run directory is under `~/.devcluster/state/cleanup/runs/`. The sibling `cleanup/latest` points at the newest run. The engine captures command output in `cleanup.log`, writes active process signatures to `keep-processes.txt`, and records the start, measured volumes and outcome in `result.json`. The command writes `summary.json`, for example
 
 ```json
-{"status": "ok", "said": "one sentence", "live": ["..."], "kept": [{"path": "...", "bytes": 0, "why": "..."}], "salvage": ["..."], "problems": ["..."]}
+{"status": "ok", "said": "No expired files", "problems": [], "dry_run": false}
 ```
 
-`status` is `ok`, `warning` or `failed`. A missing or unreadable summary, a status that isn't one of those, and a run stopped at its time limit all count as failed. One run goes at a time on a machine.
-
-The agent gets `DEVCLUSTER_CLEANUP_RUN` (the run's folder), `DEVCLUSTER_MACHINE`, and, in a dry run, `DEVCLUSTER_CLEANUP_DRY_RUN=1`. It removes things only through `devcluster cleanup rm`.
+Use `ok`, `warning` or `failed`. The engine retains extra fields. An invalid or missing summary, nonzero exit or timeout fails the run. A command restricted to previews can set `dry_run` to true even when invoked without the flag. Log each preview entry in `would-remove.jsonl` with `path` and `bytes`. Keep actual removals in `removed.jsonl`.
 
 ### devcluster cleanup rm
 
-`devcluster cleanup rm PATH...` is the one way a run deletes. For each path it refuses, says why, and removes nothing when the path doesn't exist, is a link (remove a link itself with plain `rm`, never what it points to), is `/`, the home folder, `~/workspace`, `~/worktrees`, a mount or a folder holding one, lies outside the places task folders live (the home folder, the machine's floor volumes other than `/`, and the temporary folders), or is kept, holds something kept, or is inside something kept. Kept means this machine's unexpired keep list entries plus the run's `keep.txt`. It also refuses a locked linked Git worktree or a folder containing one, with the reason Git recorded if present. Files and generated directories inside the worktree can still be removed. If the removal target cannot be inspected for worktree locks, it is refused even with `--sudo`. Otherwise it measures the folder, removes it (on Linux without crossing into another drive), and adds it to the run's `removed.jsonl`. In a dry run it removes nothing and adds it to `would-remove.jsonl`. `--sudo` removes with `sudo -n`, for files the user can't remove. Outside a run it applies the same guards.
+`devcluster cleanup rm PATH...` handles explicit removals for independent maintenance jobs. It refuses links and paths through links, home and workspace roots, mounts and their parents, active Xcode, locked linked Git worktrees and their parents, and repositories backing linked worktrees. A failed worktree lock inspection also blocks removal. Files inside a locked worktree can still be removed.
 
-## keep.toml
+Targets must be inside the home directory, another configured volume or a system temporary directory, or be a direct Xcode app bundle in Applications. These bounds do not select paths for scheduled cleanup. Use `devcluster cleanup --dry-run rm PATH` to check a removal and `--sudo` for noninteractive elevation.
 
-Folders a machine's cleanup leaves whole, with everything under them, until the end of a date. It is for folders someone still needs that show no sign of it, such as a finished run someone is still reading. Facts that don't expire, such as which store a live service reads, belong in the machine's cleanup notes.
+## keep-processes.toml
 
-```toml
-[[keep]]
-machine = "server"
-path = "/data/experiments/line-b"
-who = "the research agents"
-why = "the only trained output of line B; graders read it this week"
-until = "2026-11-23"
-```
+Desktop cleanup checks process and app exemptions. Each entry names a machine, signature, owner, reason and last day. Changes validate the config, commit only this file and push to the config repo. Expired entries drop out on the next write.
 
-Every field is required, `path` is a full path, and `until` is the last day it's kept. An entry past its date keeps nothing and is dropped by the next write.
-
-Edit it with `devcluster keep` from any machine. Each write checks the list, commits only `keep.toml` and pushes it, so every machine has the change on its next sync. When another machine pushed first, it makes the edit again on top of what that machine pushed. A push that still fails undoes its commit and says so, so the config checkout never holds a commit origin doesn't have.
-
-| Command | What it does |
+| Command | Effect |
 |---|---|
-| `devcluster keep add PATH --until YYYY-MM-DD --who WHO --why WHY` | Keeps a folder until a date. On this machine the path is resolved through links and must exist; `--machine NAME` adds one on another machine. Adding a folder that is already there renews it. |
-| `devcluster keep add --process SIG --until YYYY-MM-DD --who WHO --why WHY` | Keeps processes or apps matching `SIG` (case-insensitive substring of bundle ID, app name, executable path or command line) until a date, stored in `keep-processes.toml`. |
-| `devcluster keep list` | This machine's folder and process entries. `--machine NAME` shows another's and `--all` every machine's. Expired entries are marked. |
-| `devcluster keep remove PATH` | Takes a folder off the list. Pass `--process SIG` instead of `PATH` to take a process off `keep-processes.toml`. |
+| `devcluster keep add --process SIG --until YYYY-MM-DD --who WHO --why WHY` | Add or renew an exemption. Pass `--machine NAME` for another machine. |
+| `devcluster keep list` | List this machine’s process entries, including expired ones. Use `--machine NAME` or `--all` to change the scope. |
+| `devcluster keep remove --process SIG` | End an exemption. Pass `--machine NAME` for another machine. |
 
 ## desktop.toml
 

@@ -1,15 +1,8 @@
-"""The nightly disk cleanup: one run on this machine, done by the agent cleanup.toml names.
+"""Run the configured cleanup command and report its results.
 
-Almost everything that fills these disks is left over from tasks whose agents are gone, so the
-agent looks for signs of life and clears the rest, following the disk-cleanup skill. This
-module gives it what it needs and checks what it did: a brief with the machine's volumes,
-floors, notes and keep list; a run folder for its record; free space measured before and after
-by the engine itself; and `devcluster cleanup rm`, the one way a run deletes, which refuses a
-kept folder, a mount, a home folder and anything outside the places task folders live.
-
-`[[nightly]] run = "devcluster cleanup"` runs it each night. Its last line is what
-`devcluster status` shows. `devcluster cleanup due`, as that item's `early` command, starts a run
-during the day when a volume falls under its floor.
+A nightly item or a manual invocation starts a cleanup. High swap can trigger
+an early run. Free-space floors are reporting thresholds only. The explicit
+cleanup rm command also serves independent maintenance jobs.
 """
 
 import datetime
@@ -27,25 +20,24 @@ from pathlib import Path
 
 from . import config as configs
 from . import desktop as desktops
-from .keep import kept_paths, kept_processes
+from .keep import kept_processes
 from .paths import Layout, clock, engine_root, now as clock_now
 from .proc import run as run_command
 
-TIMEOUT = 5400        # seconds an agent may take, by default
+TIMEOUT = 5400        # seconds a cleanup may take, by default
 KEEP_DAYS = 14        # days a run's folder stays, by default
 STATUSES = ("ok", "warning", "failed")
-SKILL = engine_root() / "skills" / "disk-cleanup" / "SKILL.md"  # the engine this run is part of
 TASK_PLACES = ("/tmp", "/private/tmp", "/private/var/folders")
-# A volume under its floor starts a run during the day, but not within this long of the last
-# deep run's start. A run that left it under its floor found everything else there live; some hours
-# later tasks have ended and there is more to clear, and a machine filling that fast can run
-# out before the night. Asked sooner, a run would only find the same live work again. When free
-# space drops below half its floor, retry sooner so a busy host never runs dry waiting out 6 hours.
-EARLY_AFTER = 6 * 3600
-CRITICAL_EARLY_AFTER = 2 * 3600
+SWAP_COOLDOWN = 6 * 3600
 
 
 # One run
+
+
+def _legacy_command(config, machine):
+    # A command that consumes a brief can change files before it reads stdin.
+    # Continue loading old configs so sync can install their replacement.
+    return "notes" in config.cleanup or "notes" in config.cleanup_machines.get(machine, {})
 
 
 def run(dry_run=False):
@@ -59,9 +51,11 @@ def run(dry_run=False):
         return _end(f"failed: the config has problems, so no cleanup ran: {error.errors[0]}", 1)
     if machine not in config.machines:
         return _end(f"failed: the config has no machines/{machine}.toml", 1)
+    if _legacy_command(config, machine):
+        return _end("failed: cleanup.toml still specifies notes for a legacy cleanup command. Update the config first.", 1)
     command = config.cleanup.get("command", "").strip()
     if not command:
-        return _end("failed: cleanup.toml names no command, so there is no agent to run the cleanup", 1)
+        return _end("failed: cleanup.toml names no command", 1)
 
     folder = layout.state / "cleanup"
     (folder / "runs").mkdir(parents=True, exist_ok=True)
@@ -69,17 +63,13 @@ def run(dry_run=False):
     if held is None:
         return _end(f"didn't start: another cleanup run is going on this machine ({_holder(folder / 'run.lock')})", 0)
     try:
-        return _run(layout, config, machine, command, folder, dry_run)
+        return _run(config, machine, command, folder, dry_run)
     finally:
         held.close()
 
 
 def due():
-    """Exit 0, saying why, when this machine should be cleaned now rather than tonight: a volume
-    is under its floor (and no deep cleanup started within EARLY_AFTER, or CRITICAL_EARLY_AFTER
-    when below half its floor) or swap usage exceeds desktop.toml's swap_trigger (and no run
-    started within EARLY_AFTER). A swap-only or Stage-1-only deterministic run never blocks a
-    later under-floor disk cleanup. Otherwise exit 1."""
+    """Exit 0 only for high swap on an eligible machine outside the cooldown."""
     layout = Layout()
     machine = layout.machine()
     if not machine:
@@ -90,40 +80,22 @@ def due():
         return _end(f"the config has problems: {error.errors[0]}", 1)
     if machine not in config.machines or not config.cleanup.get("command", "").strip():
         return _end("no cleanup is set up for this machine", 1)
-    disk_under = []
-    critical = False
-    for volume in measure(_volumes(config, machine)):
-        volume["after_free"] = volume.get("before_free")
-        floor = under_floor(volume)
-        if floor is not None:
-            disk_under.append(f"{volume['path']} is under its {volume['floor']} floor with {human(volume['after_free'])} free")
-            if volume["after_free"] < floor / 2:
-                critical = True
-    swap_under = []
-    desktop_cfg = config.desktop_machines.get(machine, {})
-    desktop_mode = desktop_cfg.get("mode", "personal")
-    if desktop_mode != "personal":
-        trigger_text = desktop_cfg.get("swap_trigger")
-        if trigger_text is None:
-            trigger_text = config.desktop.get("swap_trigger", "")
-        trigger = configs.size_bytes(trigger_text) if trigger_text else None
-        if trigger is not None:
-            used_swap = desktops.swap_used_bytes()
-            if used_swap is not None and used_swap >= trigger:
-                swap_under.append(f"swap used ({human(used_swap)}) is over its {trigger_text} trigger")
-    if not disk_under and not swap_under:
-        return _end("every volume is above its floor", 1)
-    folder = layout.state / "cleanup"
-    if disk_under:
-        last, met_floors = _last_deep_run(folder)
-        cooldown = CRITICAL_EARLY_AFTER if critical or met_floors else EARLY_AFTER
-        if last is not None and clock_now() - last < cooldown:
-            return _end(f"{disk_under[0]}, and a run started at {clock(last)}", 1)
-        return _end("; ".join(disk_under + swap_under), 0)
-    last = _last_start(folder)
-    if last is not None and clock_now() - last < EARLY_AFTER:
-        return _end(f"{swap_under[0]}, and a run started at {clock(last)}", 1)
-    return _end("; ".join(swap_under), 0)
+    if _legacy_command(config, machine):
+        return _end("cleanup.toml still specifies notes for a legacy cleanup command", 1)
+    desktop = config.desktop_machines.get(machine, {})
+    if desktop.get("mode", "personal") == "personal":
+        return _end("desktop cleanup is disabled on this machine", 1)
+    threshold = desktop.get("swap_trigger", config.desktop.get("swap_trigger"))
+    trigger = configs.size_bytes(threshold) if threshold else None
+    if trigger is None:
+        return _end("no swap trigger is configured", 1)
+    used = desktops.swap_used_bytes()
+    if used is None or used < trigger:
+        return _end(f"swap usage has not reached {threshold} or is unavailable", 1)
+    last = _last_start(layout.state / "cleanup")
+    if last is not None and clock_now() - last < SWAP_COOLDOWN:
+        return _end(f"a cleanup started at {clock(last)}", 1)
+    return _end(f"swap used ({human(used)}) reached its {threshold} trigger", 0)
 
 
 def _last_start(folder):
@@ -135,87 +107,42 @@ def _last_start(folder):
         return None
 
 
-def _last_deep_run(folder):
-    """When the newest non-deterministic (or still-running) cleanup started, or None, and whether
-    it ended with every volume at or above its floor.
-
-    A completed Stage-1-only run (`summary.stage == "deterministic"`) skipped deep disk cleanup
-    because every volume was above its floor at that time, so it does not consume the cooldown
-    for a later under-floor disk cleanup. A deep run that ended with every floor met cleared
-    what it could and left room: a volume under its floor again since then filled with new work,
-    so it waits CRITICAL_EARLY_AFTER rather than EARLY_AFTER. A run that ended still under a
-    floor found everything else there live, so the next one keeps the longer wait.
-    """
-    candidates = []
-    runs = folder / "runs"
-    if runs.is_dir():
-        for entry in runs.iterdir():
-            if entry.is_dir() and not entry.is_symlink():
-                candidates.append(entry)
-    previous = _previous(folder)
-    if previous and previous not in candidates:
-        candidates.append(previous)
-    newest, newest_record = None, None
-    for path in candidates:
-        try:
-            record = json.loads((path / "result.json").read_text())
-            started = float(record["started"])
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-        summary = record.get("summary")
-        is_deterministic_skip = (
-            record.get("ended") is not None
-            and isinstance(summary, dict)
-            and summary.get("stage") == "deterministic"
-        )
-        if is_deterministic_skip:
-            continue
-        if newest is None or started > newest:
-            newest, newest_record = started, record
-    if newest is None:
-        return None, False
-    return newest, _met_floors(newest_record)
-
-
-def _met_floors(record):
-    """Whether a finished run ended with every volume it measured at or above its floor."""
-    if record.get("ended") is None:
-        return False
-    volumes = record.get("volumes") or []
-    measured = [v for v in volumes if not v.get("missing") and v.get("floor") and v.get("after_free") is not None]
-    return bool(measured) and all(under_floor(v) is None for v in measured)
-
-
-def _run(layout, config, machine, command, folder, dry_run):
+def _run(config, machine, command, folder, dry_run):
     timeout = config.cleanup.get("timeout", TIMEOUT)
     started = clock_now()
-    previous = _previous(folder)
     run_dir = _new_run(folder, started)
     volumes = measure(_volumes(config, machine))
-    entries = [e for e in config.keep if e["machine"] == machine and e["until"] >= _today()]
-    proc_entries = [e for e in config.keep_processes if e["machine"] == machine and e["until"] >= _today()]
-    kept = [canonical(p) for p in kept_paths(config.keep, machine, _today())]
-    (run_dir / "keep.txt").write_text("".join(f"{p}\n" for p in kept_paths(config.keep, machine, _today())))
     (run_dir / "keep-processes.txt").write_text("".join(f"{p}\n" for p in kept_processes(config.keep_processes, machine, _today())))
-    (run_dir / "brief.md").write_text(brief(config, machine, volumes, entries, run_dir, previous, started, timeout, dry_run, proc_entries))
     record = {"machine": machine, "started": started, "dry_run": dry_run, "timeout": timeout, "volumes": volumes}
     _save(run_dir / "result.json", record)
 
-    code, timed_out = _agent(command, run_dir, machine, timeout, dry_run)
+    code, timed_out = _invoke(command, run_dir, machine, timeout, dry_run)
     summary, problem = read_summary(run_dir / "summary.json")
     after = measure(_volumes(config, machine))
     for volume, later in zip(volumes, after):
         volume["after_free"] = later.get("before_free")
+        if later.get("missing"):
+            volume["missing"] = True
     if timed_out:
         problem = f"stopped after {_span(timeout)}" + ("" if summary else ", before it wrote its summary")
     elif summary is None:
-        problem = f"{problem} (the agent exited {code})"
-    elif code != 0 and summary.get("status") == "ok":
-        summary = {**summary, "status": "warning", "said": f"the agent exited {code} after writing its summary; {summary.get('said', '')}".rstrip("; ")}
-    line, status = report(volumes, summary, problem, dry_run, _would(run_dir))
+        problem = f"{problem} (the command exited {code})"
+    elif code != 0 and summary["status"] != "failed":
+        problem = f"the command exited {code}"
+    # A command may itself be in preview mode during a staged rollout.
+    dry_run = dry_run or (summary or {}).get("dry_run") is True
+    record["dry_run"] = dry_run
+    would = (0, 0)
+    if dry_run:
+        try:
+            would = _would(run_dir)
+        except (OSError, UnicodeError) as error:
+            problem = problem or f"cannot read preview entries: {error}"
+    line, status = report(volumes, summary, problem, dry_run, would)
     record.update(ended=clock_now(), code=code, timed_out=timed_out, status=status, said=line, summary=summary)
     _save(run_dir / "result.json", record)
-    _prune(folder / "runs", config.cleanup.get("keep_days", KEEP_DAYS), run_dir, kept)
+    if not dry_run and status != "failed":
+        _prune(folder / "runs", config.cleanup.get("keep_days", KEEP_DAYS), run_dir)
     return _end(line, 1 if status == "failed" else 0)
 
 
@@ -262,7 +189,7 @@ def _new_run(folder, started):
     while run_dir.exists():
         number += 1
         run_dir = folder / "runs" / f"{stamp}-{number}"
-    run_dir.mkdir(parents=True)
+    run_dir.mkdir(mode=0o700, parents=True)
     link = folder / "latest.new"
     link.unlink(missing_ok=True)
     os.symlink(run_dir, link)
@@ -312,133 +239,26 @@ def under_floor(volume):
     return floor if floor is not None and volume["after_free"] < floor else None
 
 
-# The brief
+# The cleanup command
 
 
-def brief(config, machine, volumes, entries, run_dir, previous, started, timeout, dry_run, proc_entries=()):
-    own = config.cleanup_machines.get(machine, {})
-    desktop_mode = config.desktop_machines.get(machine, {}).get("mode", "personal")
-    description = config.machines[machine].description
-    reserve = min(600, timeout // 6)
-    deadline = started + timeout - reserve
-    lines = [
-        f"# Disk cleanup on {machine}",
-        "",
-        f"You are running tonight's disk cleanup on the machine devcluster calls {machine}"
-        + (f": {description.rstrip('.')}" if description else "") + ".",
-        "",
-        f"Read the skill first: {SKILL}. It holds the judgment and the commands.",
-        "",
-        "## This run",
-        "",
-    ]
-    if dry_run:
-        lines += [
-            "**This is a dry run. Change nothing.** Make every decision you would make tonight and record it: "
-            "send each removal through `devcluster cleanup rm`, which in a dry run only writes it down in "
-            "`would-remove.jsonl`. Don't push salvage branches, stop processes, prune containers, delete devices "
-            "or snapshots, or remove anything any other way; write what you would do in summary.json instead.",
-            "",
-        ]
-    lines += [
-        f"- Run folder: {run_dir}. Write everything you produce here.",
-        f"- Previous run: {previous}" if previous else "- Previous run: none on this machine yet.",
-        f"- Started {clock(started)}. Stop new work by {clock(deadline)} ({_span(timeout - reserve)} from the start) "
-        f"and leave the last {_span(reserve)} for checking what you did and writing the summary. "
-        f"The run is stopped at {clock(started + timeout)}.",
-        "",
-        "## Volumes",
-        "",
-    ]
-    for volume in volumes:
-        if volume.get("missing"):
-            lines.append(f"- {volume['path']}: not mounted. Skip it and say so; never clean the folder underneath a missing mount.")
-            continue
-        floor = f", floor {volume['floor']}" if volume.get("floor") else ""
-        lines.append(f"- {volume['path']}: {human(volume['before_free'])} free of {human(volume['total'])}{floor}")
-    lines += ["", "A floor is the least free space the volume should have. It is a floor, not a finish line: keep clearing dead things after it is met.", ""]
-    notes = [n for n in (config.cleanup.get("notes"), own.get("notes")) if n]
-    lines += ["## Notes", ""]
-    if notes:
-        lines.append("Read these before deciding anything. They say what is special about this cluster and this machine:")
-        lines += [f"- {config.root / n}" for n in notes]
-    else:
-        lines.append("There are no notes for this machine.")
-    lines += ["", "## The keep list", ""]
-    if entries:
-        lines.append("Each folder here stays whole, with everything under it, until the end of its date. Name each in what you kept.")
-        lines.append("")
-        for entry in sorted(entries, key=lambda e: e["path"]):
-            lines.append(f"- {entry['path']} until {entry['until']}: {entry['who']}; {entry['why']}")
-    else:
-        lines.append("Nothing on this machine is on the keep list.")
-    if proc_entries:
-        lines += ["", "Kept processes and apps on this machine:"]
-        for entry in sorted(proc_entries, key=lambda e: e["process"]):
-            lines.append(f"- process `{entry['process']}` until {entry['until']}: {entry['who']}; {entry['why']}")
-    lines += [
-        "",
-        f"`{run_dir / 'keep.txt'}` holds those paths. Add the live work you find, one path per line, "
-        "before you remove anything: `devcluster cleanup rm` refuses every path in it and anything that holds one.",
-        f"`{run_dir / 'keep-processes.txt'}` holds kept process signatures for `devcluster cleanup close` (desktop mode: `{desktop_mode}`).",
-        "",
-        "When someone needs a folder or process beyond tonight and nothing shows it (a finished run they are still reading, "
-        "or a standing app without a service launcher), put it on the keep list for them with "
-        "`devcluster keep add PATH --until YYYY-MM-DD --who WHO --why WHY` or `devcluster keep add --process SIG ...`.",
-        "",
-        "## Removing and closing",
-        "",
-        "Every deletion goes through `devcluster cleanup rm PATH...`. It refuses a kept path, anything holding one, "
-        "a link, a mount, a home folder, a locked linked worktree or anything holding one, and anything outside "
-        "the places task folders live, says why, and records "
-        "what it removed in `removed.jsonl`. Add `--sudo` for files your user can't remove.",
-        "",
-        "Every leftover process or desktop app close goes through "
-        "`devcluster cleanup close --pid PID --start START --method quit|term --reason WHY [--leak-sig SIG]`. "
-        "It enforces personal/shared machine rules, other-user and core-app guards, kept processes, PID start-time "
-        "verification, live-parent and live-loopback-peer checks, and polite macOS AppKit quits (never SIGTERMing "
-        "a Cocoa app with a window).",
-        "",
-        "## What to write",
-        "",
-        f"Before you finish, write `{run_dir / 'summary.json'}`:",
-        "",
-        "```json",
-        '{"status": "ok", "said": "one sentence a person can act on", "live": ["the live work you named"],',
-        ' "kept": [{"path": "/a/large/folder", "bytes": 0, "why": "a reason a person would accept"}],',
-        ' "salvage": ["branches or refs holding unsaved work"], "problems": ["what failed or wasn\'t checked"]}',
-        "```",
-        "",
-        "`status` is `ok`, `warning` (something wasn't covered, or pressure remains) or `failed` (the cleanup "
-        "couldn't run). List the largest things you kept, each with its reason. "
-        "\"Couldn't establish it was unused\" is not a reason. "
-        "devcluster measures free space itself, before and after.",
-        "",
-    ]
-    return "\n".join(lines)
-
-
-# The agent
-
-
-def _agent(command, run_dir, machine, timeout, dry_run):
-    """Run the agent with the brief on standard input. Returns its exit code and whether it was
-    stopped at its time limit."""
+def _invoke(command, run_dir, machine, timeout, dry_run):
+    """Return the command's exit code and whether it reached its time limit."""
     env = dict(os.environ)
-    env.update(DEVCLUSTER_CLEANUP_RUN=str(run_dir), DEVCLUSTER_MACHINE=machine)
+    env.update(DEVCLUSTER_CLEANUP_PROTOCOL="2", DEVCLUSTER_CLEANUP_RUN=str(run_dir), DEVCLUSTER_MACHINE=machine)
     env.pop("DEVCLUSTER_CLEANUP_DRY_RUN", None)
     if dry_run:
         env["DEVCLUSTER_CLEANUP_DRY_RUN"] = "1"
-    # The agent calls `devcluster cleanup rm` and `devcluster keep`: the same engine as this run.
+    # Resolve helper commands from this engine.
     env["PATH"] = f"{engine_root() / 'bin'}{os.pathsep}{env.get('PATH', '')}"
-    with open(run_dir / "brief.md") as stdin, open(run_dir / "agent.log", "w") as out:
+    with open(run_dir / "cleanup.log", "w") as out:
         try:
-            proc = subprocess.Popen(["/bin/sh", "-c", command], cwd=run_dir, env=env, stdin=stdin, stdout=out,
+            proc = subprocess.Popen(["/bin/sh", "-c", command], cwd=run_dir, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                     stderr=subprocess.STDOUT, start_new_session=True)
         except OSError as error:
-            out.write(f"couldn't start the agent: {error.strerror}\n")
+            out.write(f"couldn't start the command: {error.strerror}\n")
             return 127, False
-        # When this run is stopped, by its nightly time limit or a person, the agent stops too.
+        # When this run is stopped, by its nightly time limit or a person, its children stop too.
         previous = signal.signal(signal.SIGTERM, lambda *_: (_stop_group(proc), sys.exit(143)))
         try:
             return proc.wait(timeout), False
@@ -469,11 +289,11 @@ def _stop_group(proc):
 
 
 def read_summary(path):
-    """The agent's summary.json, or None and why it can't be used."""
+    """The command's summary.json, or None and why it can't be used."""
     try:
         data = json.loads(path.read_text())
     except FileNotFoundError:
-        return None, "the agent wrote no summary.json"
+        return None, "the command wrote no summary.json"
     except (OSError, ValueError) as error:
         return None, f"summary.json can't be read: {error}"
     if not isinstance(data, dict):
@@ -501,14 +321,14 @@ def report(volumes, summary, problem, dry_run, would):
     for volume in volumes:
         if volume.get("missing"):
             notes.append(f"{volume['path']} isn't mounted, so it wasn't cleaned")
-        elif not dry_run:
+        else:
             floor = under_floor(volume)
             if floor is not None:
                 notes.append(f"{volume['path']} is still under its {volume['floor']} floor with {human(volume['after_free'])} free")
     if notes and status == "ok":
         status = "warning"
     if status == "failed":
-        parts = [f"failed: {problem or said or 'the agent said the cleanup failed'}", head]
+        parts = [f"failed: {problem or said or 'cleanup failed'}", head]
         if problem and said:
             parts.append(said)
     elif status == "warning":
@@ -532,16 +352,16 @@ def _freed(volumes):
 def _would(run_dir):
     count = size = 0
     try:
-        lines = (run_dir / "would-remove.jsonl").read_text().splitlines()
-    except OSError:
-        return 0, 0
-    for line in lines:
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        count += 1
-        size += int(entry.get("bytes") or 0)
+        with (run_dir / "would-remove.jsonl").open() as entries:
+            for line in entries:
+                try:
+                    entry = json.loads(line)
+                    size += int(entry.get("bytes") or 0)
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                count += 1
+    except FileNotFoundError:
+        pass
     return count, size
 
 
@@ -566,13 +386,10 @@ def _span(seconds):
     return f"{seconds // 3600}h {seconds % 3600 // 60}m" if seconds % 3600 >= 60 else f"{seconds // 3600}h"
 
 
-def _prune(runs, days, current, kept=()):
+def _prune(runs, days, current):
     cutoff = clock_now() - days * 86400
     for path in runs.iterdir():
         if path == current or not path.is_dir() or path.is_symlink():
-            continue
-        target = canonical(path)
-        if any(_same(k, target) or _inside(k, target) for k in kept):
             continue
         try:
             stamp = _run_time(path)
@@ -601,7 +418,7 @@ def remove(paths, sudo=False, dry_run=False):
     machine = os.environ.get("DEVCLUSTER_MACHINE") or layout.machine()
     run_dir = os.environ.get("DEVCLUSTER_CLEANUP_RUN")
     dry_run = dry_run or os.environ.get("DEVCLUSTER_CLEANUP_DRY_RUN") == "1"
-    guards, problem = Guards.load(layout, machine, run_dir)
+    guards, problem = Guards.load(layout, machine)
     failed = False
     for path in paths:
         reason = problem or guards.refusal(path)
@@ -628,10 +445,9 @@ def remove(paths, sudo=False, dry_run=False):
 class Guards:
     """What `cleanup rm` refuses on this machine."""
 
-    def __init__(self, home, places, kept, mounts, apps_root="/Applications", active_xcode=None):
+    def __init__(self, home, places, mounts, apps_root="/Applications", active_xcode=None):
         self.home = home
         self.places = places
-        self.kept = kept
         self.mounts = mounts
         self.apps_root = canonical(apps_root) if apps_root and os.path.exists(apps_root) else apps_root
         self.active_xcode = canonical(active_xcode) if active_xcode and os.path.exists(active_xcode) else active_xcode
@@ -640,25 +456,17 @@ class Guards:
             self.never.add(self.apps_root)
 
     @classmethod
-    def load(cls, layout, machine, run_dir):
+    def load(cls, layout, machine, run_dir=None):
+        # Older maintenance scripts pass the run directory as a third argument.
         home = canonical(os.path.expanduser("~"))
         try:
             config = configs.load(layout.config)
         except configs.ConfigError as error:
-            return cls(home, [], [], set()), f"the config has problems, so the keep list can't be read ({error.errors[0]})"
+            return None, f"the config has problems ({error.errors[0]})"
         floors = config.cleanup_machines.get(machine, {}).get("floors") or {}
         places = [home] + [canonical(v) for v in floors if v != "/"]
         places += [canonical(p) for p in TASK_PLACES if os.path.isdir(p)]
-        kept = [canonical(p) for p in kept_paths(config.keep, machine, _today())] if machine else []
-        if run_dir:
-            try:
-                lines = Path(run_dir, "keep.txt").read_text().splitlines()
-            except FileNotFoundError:
-                lines = []
-            except OSError as error:
-                return cls(home, places, kept, set()), f"this run's keep.txt can't be read ({error.strerror})"
-            kept += [canonical(os.path.expanduser(line.strip())) for line in lines if line.strip().startswith(("/", "~"))]
-        return cls(home, list(dict.fromkeys(places)), list(dict.fromkeys(kept)), mount_points(), active_xcode=_active_xcode()), None
+        return cls(home, list(dict.fromkeys(places)), mount_points(), active_xcode=_active_xcode()), None
 
     def refusal(self, path):
         if not os.path.lexists(path):
@@ -683,13 +491,6 @@ class Guards:
             _same(target, self.active_xcode) or _inside(self.active_xcode, target)
         ):
             return f"it's the active Xcode ({self.active_xcode})"
-        for kept in self.kept:
-            if _same(target, kept):
-                return f"it's kept ({kept})"
-            if _inside(kept, target):
-                return f"it holds something kept ({kept})"
-            if _inside(target, kept):
-                return f"it's inside something kept ({kept})"
         live_wt = _live_linked_worktree(target)
         if live_wt:
             return f"it backs a linked worktree that still exists on disk ({live_wt}); check git worktree list first"

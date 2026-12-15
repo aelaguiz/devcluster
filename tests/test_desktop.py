@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from devcluster import config as configs, desktop
-from tests.fakes import ClusterTest, git
+from tests.fakes import ClusterTest
 
 
 def day(offset=0):
@@ -254,7 +254,13 @@ class CleanupCloseGuardsTest(ClusterTest):
         self.assertIsNotNone(desktop.inspect_process(pid))
 
     def test_orphan_term_dry_run_then_live_close_and_leak_sig_logged(self):
-        pid, start = spawn_orphan()
+        # A legacy folder entry must not exempt the process from either check.
+        cwd = self.devbox.path("old-work")
+        cwd.mkdir()
+        (self.devbox.dc / "config" / "keep.toml").write_text(
+            f'[[keep]]\nmachine = "devbox"\npath = "{cwd}"\nwho = "qa"\nwhy = "fixture"\nuntil = "{day(1)}"\n'
+        )
+        pid, start = spawn_orphan(f"import os, time; os.chdir({str(cwd)!r}); time.sleep(60)")
         self.spawned_pids.append(pid)
         run_dir = self.devbox.path("run-dir")
         run_dir.mkdir(parents=True)
@@ -389,27 +395,6 @@ class CleanupCloseGuardsTest(ClusterTest):
             self.assertEqual(rc, 1)
             term_mock.assert_not_called()
 
-    def test_process_running_from_kept_folder_is_refused(self):
-        kept_dir = self.devbox.path("kept-qa-stack")
-        kept_dir.mkdir(parents=True)
-        add = self.devbox.run(
-            "keep", "add", str(kept_dir), "--until", day(3),
-            "--who", "qa", "--why", "active qa stack",
-        )
-        self.assertEqual(add.returncode, 0, add.stdout + add.stderr)
-        fake_proc = desktop.ProcessInfo(
-            pid=99998, uid=os.getuid(), ppid=1, pgid=99998, rss_kb=51200,
-            start="Tue Dec 8 10:00:00 2026", comm=str(kept_dir / "bin" / "server"),
-            args=str(kept_dir / "bin" / "server"),
-            exe=str(kept_dir / "bin" / "server"),
-            cwd=str(kept_dir),
-        )
-        with mock.patch.dict(os.environ, {"DEVCLUSTER_HOME": str(self.devbox.dc)}), \
-             mock.patch.object(desktop, "inspect_process", return_value=fake_proc), \
-             mock.patch.object(desktop, "_process_table", return_value=[(99998, 1, 99998, os.getuid(), "server")]):
-            rc = desktop.close(99998, fake_proc.start, "term", "test kept folder")
-            self.assertEqual(rc, 1)
-
     def test_nested_bundle_resolves_inner_app(self):
         bundle_path, app_name, _ = desktop._bundle_info(
             "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator"
@@ -440,7 +425,7 @@ class CleanupCloseGuardsTest(ClusterTest):
             from devcluster import cleanup
             self.assertEqual(cleanup.due(), 1)
 
-    def test_deterministic_swap_run_does_not_block_under_floor_disk_due(self):
+    def test_swap_cooldown_uses_legacy_result(self):
         from devcluster import cleanup
         gib = 1024 ** 3
         started = 1_800_000_000.0
@@ -455,56 +440,12 @@ class CleanupCloseGuardsTest(ClusterTest):
         latest = self.devbox.dc / "state" / "cleanup" / "latest"
         latest.unlink(missing_ok=True)
         latest.symlink_to(run_dir)
-        # 1 hour later: swap-only trigger is still cooled down by the deterministic run
-        healthy_vol = [{"path": "/", "floor": "10%", "before_free": 20 * gib, "total": 100 * gib}]
         with mock.patch.dict(os.environ, {"DEVCLUSTER_HOME": str(self.devbox.dc)}), \
-             mock.patch.object(cleanup, "clock_now", return_value=started + 3600), \
-             mock.patch.object(cleanup, "measure", return_value=healthy_vol), \
-             mock.patch.object(desktop, "swap_used_bytes", return_value=10 * gib):
-            self.assertEqual(cleanup.due(), 1)
-        # 1 hour later: disk actually drops under floor (8% < 10%) -> deterministic run does NOT block
-        under_vol = [{"path": "/", "floor": "10%", "before_free": 8 * gib, "total": 100 * gib}]
-        with mock.patch.dict(os.environ, {"DEVCLUSTER_HOME": str(self.devbox.dc)}), \
-             mock.patch.object(cleanup, "clock_now", return_value=started + 3600), \
-             mock.patch.object(cleanup, "measure", return_value=under_vol), \
-             mock.patch.object(desktop, "swap_used_bytes", return_value=0):
-            self.assertEqual(cleanup.due(), 0)
-
-    def test_deep_run_uses_critical_two_hour_cooldown_below_half_floor(self):
-        from devcluster import cleanup
-        gib = 1024 ** 3
-        started = 1_800_000_000.0
-        run_dir = self.devbox.dc / "state" / "cleanup" / "runs" / "20261209T130900Z"
-        run_dir.mkdir(parents=True, exist_ok=True)
-        (run_dir / "result.json").write_text(json.dumps({
-            "started": started,
-            "ended": started + 600,
-            "status": "warning",
-            "summary": {"status": "warning", "said": "deep run finished"},
-        }))
-        latest = self.devbox.dc / "state" / "cleanup" / "latest"
-        latest.unlink(missing_ok=True)
-        latest.symlink_to(run_dir)
-        # 3 hours later at 8% free (floor 10%, above half-floor 5%): still blocked by 6h cooldown
-        mild_vol = [{"path": "/", "floor": "10%", "before_free": 8 * gib, "total": 100 * gib}]
-        with mock.patch.dict(os.environ, {"DEVCLUSTER_HOME": str(self.devbox.dc)}), \
-             mock.patch.object(cleanup, "clock_now", return_value=started + 3 * 3600), \
-             mock.patch.object(cleanup, "measure", return_value=mild_vol), \
-             mock.patch.object(desktop, "swap_used_bytes", return_value=0):
-            self.assertEqual(cleanup.due(), 1)
-        # 3 hours later at 4% free (< half-floor 5%): critical 2h cooldown allows immediate retry
-        crit_vol = [{"path": "/", "floor": "10%", "before_free": 4 * gib, "total": 100 * gib}]
-        with mock.patch.dict(os.environ, {"DEVCLUSTER_HOME": str(self.devbox.dc)}), \
-             mock.patch.object(cleanup, "clock_now", return_value=started + 3 * 3600), \
-             mock.patch.object(cleanup, "measure", return_value=crit_vol), \
-             mock.patch.object(desktop, "swap_used_bytes", return_value=0):
-            self.assertEqual(cleanup.due(), 0)
-        # 1 hour later at 4% free: still within 2h critical cooldown
-        with mock.patch.dict(os.environ, {"DEVCLUSTER_HOME": str(self.devbox.dc)}), \
-             mock.patch.object(cleanup, "clock_now", return_value=started + 3600), \
-             mock.patch.object(cleanup, "measure", return_value=crit_vol), \
-             mock.patch.object(desktop, "swap_used_bytes", return_value=0):
-            self.assertEqual(cleanup.due(), 1)
+             mock.patch.object(cleanup, "measure", side_effect=AssertionError("disk pressure cannot trigger cleanup")), \
+             mock.patch.object(desktop, "swap_used_bytes", return_value=8 * gib):
+            for elapsed, expected in ((6 * 3600 - 1, 1), (6 * 3600, 0)):
+                with mock.patch.object(cleanup, "clock_now", return_value=started + elapsed):
+                    self.assertEqual(cleanup.due(), expected)
 
 
 if __name__ == "__main__":

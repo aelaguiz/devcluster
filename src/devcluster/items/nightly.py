@@ -5,8 +5,8 @@ sync, and later runs report how it went. It runs once a night. A machine asleep 
 hours skips that night rather than catching up the next morning, while someone may be using it.
 
 An item can also name an `early` command, asked each run outside a run: when it exits 0, the
-run starts now instead of waiting for the night, such as a disk cleanup on a machine whose disk
-fills during the day. A run that starts within its time limit of the night's hours counts as
+run starts now instead of waiting for the night, such as desktop cleanup when swap usage
+is high. A run that starts within its time limit of the night's hours counts as
 that night's.
 """
 

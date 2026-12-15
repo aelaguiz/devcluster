@@ -56,11 +56,9 @@ FIXER_MACHINE = {
 }
 
 
-# cleanup.toml: the agent that runs the nightly disk cleanup, how long it may take, and what
-# each machine's run needs to know. Its own file, like fixer.toml, so an engine from before
-# the cleanup ignores it.
+# The cleanup command runs in a fresh directory. Volume floors are for reporting.
 CLEANUP = {
-    "command": str,    # run with the brief on standard input, in the run's folder
+    "command": str,    # unattended command
     "timeout": int,    # seconds a run may take
     "keep_days": int,  # days a run's folder stays
     "notes": str,      # facts that hold on every machine, a file in the config repo
@@ -71,8 +69,6 @@ CLEANUP_MACHINE = {
 }
 FLOOR = re.compile(r"^(\d+(?:\.\d+)?)\s*([KMGT](?:i?B)?|%)$", re.IGNORECASE)
 SIZE_LIMIT = re.compile(r"^(\d+(?:\.\d+)?)\s*([KMGT](?:i?B)?)$", re.IGNORECASE)
-# keep.toml: folders a machine's cleanup leaves whole until a date, and who needs them.
-KEEP_FIELDS = ("machine", "path", "who", "why", "until")
 # keep-processes.toml: processes or apps a machine's cleanup leaves running until a date.
 # Its own file, like fixer.toml and cleanup.toml, so an older engine ignores it.
 KEEP_PROCESS_FIELDS = ("machine", "process", "who", "why", "until")
@@ -130,7 +126,6 @@ class Config:
     fixer_machines: dict = field(default_factory=dict)  # fixer.toml's [machines.NAME] tables
     cleanup: dict = field(default_factory=dict)           # cleanup.toml's settings
     cleanup_machines: dict = field(default_factory=dict)  # cleanup.toml's [machines.NAME] tables
-    keep: list = field(default_factory=list)              # keep.toml's entries
     desktop: dict = field(default_factory=dict)           # desktop.toml's settings
     desktop_machines: dict = field(default_factory=dict)  # desktop.toml's [machines.NAME] tables
     keep_processes: list = field(default_factory=list)    # keep-processes.toml's entries
@@ -185,7 +180,6 @@ def load(root):
 
     fixer, fixer_machines = _fixer(root / "fixer.toml", machine_names, errors)
     cleanup, cleanup_machines = _cleanup(root / "cleanup.toml", root, machine_names, errors)
-    keep = read_keep(root / "keep.toml", machine_names, errors)
     desktop, desktop_machines = _desktop(root / "desktop.toml", machine_names, errors)
     keep_processes = read_keep_processes(root / "keep-processes.toml", machine_names, errors)
 
@@ -195,7 +189,7 @@ def load(root):
 
     if errors:
         raise ConfigError(errors)
-    return Config(root, settings, items, machines, fixer, fixer_machines, cleanup, cleanup_machines, keep, desktop, desktop_machines, keep_processes)
+    return Config(root, settings, items, machines, fixer, fixer_machines, cleanup, cleanup_machines, desktop, desktop_machines, keep_processes)
 
 
 def _read(path, errors, required=False):
@@ -336,56 +330,6 @@ def floor_bytes(text, total):
     if unit == "%":
         return int(total * amount / 100)
     return int(amount * 1024 ** ("KMGT".index(unit[0]) + 1))
-
-
-def read_keep(path, machine_names, errors):
-    """keep.toml's entries, each a dict whose until is a date. Problems go into `errors`."""
-    data = _read(path, errors) if path.exists() else None
-    if data is None:
-        return []
-    for key in sorted(set(data) - {"keep"}):
-        errors.append(f"keep.toml: unknown section {key!r}; write [[keep]] for each folder")
-    entries = data.get("keep", [])
-    if not isinstance(entries, list):
-        errors.append("keep.toml: write [[keep]] for each folder")
-        return []
-    kept = []
-    for number, entry in enumerate(entries, 1):
-        if not isinstance(entry, dict):
-            errors.append(f"keep.toml: entry {number} must be a table")
-            continue
-        entry = _keep_entry(entry, number, machine_names, errors)
-        if entry:
-            kept.append(entry)
-    return kept
-
-
-def _keep_entry(entry, number, machine_names, errors):
-    where = f"keep.toml: {entry['path']}" if isinstance(entry.get("path"), str) else f"keep.toml: entry {number}"
-    ok = True
-    for key in sorted(set(entry) - set(KEEP_FIELDS)):
-        errors.append(f"{where}: unknown field {key!r}")
-        ok = False
-    for key in KEEP_FIELDS:
-        if key not in entry:
-            errors.append(f"{where}: missing {key!r}; each folder names its {', '.join(KEEP_FIELDS)}")
-            ok = False
-        elif key != "until" and (not isinstance(entry[key], str) or not entry[key].strip()):
-            errors.append(f"{where}: {key} must be text")
-            ok = False
-    if not ok:
-        return None
-    if entry["machine"] not in machine_names:
-        errors.append(f"{where}: machine {entry['machine']!r} has no machines/{entry['machine']}.toml")
-        ok = False
-    if not entry["path"].startswith("/"):
-        errors.append(f"{where}: path must be a full path, starting with /")
-        ok = False
-    until = parse_date(entry["until"])
-    if until is None:
-        errors.append(f"{where}: until is the last day it's kept, written YYYY-MM-DD; {entry['until']!r} isn't one")
-        ok = False
-    return {**entry, "until": until} if ok else None
 
 
 def read_keep_processes(path, machine_names, errors):

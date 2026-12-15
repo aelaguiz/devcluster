@@ -17,4 +17,4 @@ Before any work that touches logins, accounts, browsers, secrets or AI Manager o
 - Tests: `python -m unittest -v`. CI runs the same on Ubuntu and macOS.
 - Check a config change before pushing it: `devcluster check-config ~/.devcluster/config`.
 - `docs/config.md` is the reference for every item type; `docs/architecture.md` says where the engine is going.
-- The fixer agent works from `skills/devcluster-fixer/SKILL.md`; the nightly disk cleanup works from `skills/disk-cleanup/SKILL.md`.
+- The fixer agent works from `skills/devcluster-fixer/SKILL.md`. The private config supplies the nightly cleanup command and the global instructions on where to save work.
