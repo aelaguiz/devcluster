@@ -116,6 +116,16 @@ def run(dry_run=False, only=None, publish=True, quiet=False, argv=None):
                 results += fixer.after(plan, results)
             except Exception:
                 results.append(ItemResult("fixer", machine, FAILED, "devcluster hit an internal error in its fixer", tail(traceback.format_exc())))
+        # On a Mac that asks for the background session, says when the timer isn't registered there.
+        if not only:
+            try:
+                from .install import timer_registration
+                problem = timer_registration()
+                if problem:
+                    results.append(ItemResult("timer", machine, WARNING, problem))
+            except Exception:
+                results.append(ItemResult("timer", machine, FAILED, "devcluster couldn't read its timer's registration",
+                                          tail(traceback.format_exc())))
         # Disk warnings are observations, never candidates for the fixer.
         if (not only or "disk-cleanup" in only) and any(
                 item.kind == "nightly" and item.name == "disk-cleanup" for item in plan):

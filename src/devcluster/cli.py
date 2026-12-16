@@ -78,9 +78,9 @@ def main(argv=None):
     setup.add_argument("--machine", required=True, help="this machine's name in the config")
     setup.add_argument("--config", help="the config repo's URL")
     setup.add_argument("--engine-url", help="where to get devcluster from (default: where this copy came from)")
-    setup.add_argument("--interval", type=int, default=120, help="seconds between runs (default 120)")
+    setup.add_argument("--interval", type=int, help="seconds between runs (default: the installed timer's, else 120)")
     setup.add_argument("--bin-dir", help="where to put the devcluster command (default ~/.local/bin)")
-    setup.add_argument("--path", help="PATH for the timer's runs (default: this shell's PATH)")
+    setup.add_argument("--path", help="PATH for the timer's runs (default: the installed timer's, else this shell's)")
     setup.add_argument("--no-schedule", action="store_true", help="don't start the timer")
 
     remove = commands.add_parser("uninstall", help="stop the timer and remove the command")
@@ -145,7 +145,7 @@ def main(argv=None):
     if args.command == "check-config":
         return _check_config(args)
     if args.command == "install":
-        if args.interval < 30:
+        if args.interval is not None and args.interval < 30:
             parser.error("--interval must be at least 30 seconds")
         return install.install(args.machine, args.config, args.engine_url, args.interval, args.bin_dir, not args.no_schedule, args.path)
     if args.command == "uninstall":
