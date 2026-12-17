@@ -42,15 +42,16 @@ def _send(layout, machine):
 
 
 def facts(config, machine):
-    """What the machine reads about itself now. A fact its report.toml entry doesn't set is left out.
-    `run` is read first, after the extra command has finished, so whatever that command read came before it."""
+    """What the machine reads about itself now. A fact its report.toml entry doesn't set, or that can't be read, is
+    left out, and the rest still goes. `run` is read first, after the extra command has finished, so whatever that
+    command read came before it."""
     mine = config.report["machines"][machine]
     body = {"machine": machine, "run": datetime.fromtimestamp(now(), timezone.utc).isoformat(timespec="seconds")}
     if mine.get("user"):
-        body["logged_in"] = pwd.getpwuid(os.stat("/dev/console").st_uid).pw_name == mine["user"]
+        _fact(body, "logged_in", lambda: pwd.getpwuid(os.stat("/dev/console").st_uid).pw_name == mine["user"])
     if any(item.kind == "nightly" and item.name == "disk-cleanup" for item in config.plan(machine)):
         from .cleanup import disk_health
-        body["disk"] = all(result.state == OK for result in disk_health(config, machine))
+        _fact(body, "disk", lambda: all(result.state == OK for result in disk_health(config, machine)))
     if mine.get("memory_reserve"):
         from .desktop import free_memory_bytes  # desktop imports keep, which imports sync, which imports this
         free = free_memory_bytes()
@@ -59,6 +60,13 @@ def facts(config, machine):
     members = sorted(name for name, entry in config.report["machines"].items() if entry.get("to") == mine["to"])
     body["machines"] = {"revision": _revision(config.root, "report.toml"), "members": members}
     return body
+
+
+def _fact(body, name, read):
+    try:
+        body[name] = read()
+    except Exception:
+        pass  # couldn't be read: left out, as a fact not set is
 
 
 def _revision(root, path):
