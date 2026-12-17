@@ -37,7 +37,9 @@ def _send(layout, machine):
     body = _extra(config, machine, timeout) if config.report.get("extra") else {}
     body.update(facts(config, machine))
     request = urllib.request.Request(target["url"], data=json.dumps(body).encode(), method="POST",
-                                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+                                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                                              # urllib's own name for itself is refused by some hosts' bot checks
+                                              "User-Agent": "devcluster"})
     urllib.request.urlopen(request, timeout=timeout).close()
 
 
