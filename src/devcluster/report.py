@@ -51,7 +51,7 @@ def facts(config, machine):
     body = {"machine": machine, "run": datetime.fromtimestamp(now(), timezone.utc).isoformat(timespec="seconds")}
     if mine.get("user"):
         _fact(body, "logged_in", lambda: pwd.getpwuid(os.stat("/dev/console").st_uid).pw_name == mine["user"])
-    if any(item.kind == "nightly" and item.name == "disk-cleanup" for item in config.plan(machine)):
+    if config.cleanup_machines.get(machine, {}).get("floors"):
         from .cleanup import disk_health
         _fact(body, "disk", lambda: all(result.state == OK for result in disk_health(config, machine)))
     if mine.get("memory_reserve"):

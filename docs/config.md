@@ -332,7 +332,7 @@ The report goes once a run, before the run takes its lock, as one JSON object:
 | `machine` | The machine's name. |
 | `run` | The machine's own clock when the report was made, after `extra` finished, in UTC. |
 | `logged_in` | With `user`: whether that user owns the console now. |
-| `disk` | On machines scheduled for `disk-cleanup`: whether every volume passes the [disk check](#cleanuptoml). |
+| `disk` | On machines `cleanup.toml` gives floors: whether every volume passes the [disk check](#cleanuptoml). |
 | `memory` | With `memory_reserve`: whether free memory, as the system counts it (`memory_pressure`'s free percentage on macOS, `MemAvailable` on Linux), is at or above the reserve. |
 | `machines` | `members`: every machine whose table names the same `to`; `revision`: the time of the newest commit that changed `report.toml`, so a receiver can keep the newest list it has seen. |
 

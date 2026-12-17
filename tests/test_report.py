@@ -98,6 +98,7 @@ class ReportSyncTest(ClusterTest):
                 user = "{getpass.getuser()}"
             """),
             "extra.json": '{"devices": {"revision": 1, "members": ["a"]}, "machine": "not-this"}',
+            "cleanup.toml": '[machines.devbox]\nfloors = { "/" = "1K" }\n',
         })
         self.devbox = self.world.machine("devbox")
         self.laptop = self.world.machine("laptop")
@@ -117,7 +118,7 @@ class ReportSyncTest(ClusterTest):
         self.assertEqual(body["devices"], {"revision": 1, "members": ["a"]})
         self.assertIn("logged_in", body)
         self.assertNotIn("memory", body)  # no reserve set
-        self.assertNotIn("disk", body)  # no disk-cleanup in its plan
+        self.assertIs(body["disk"], True)  # cleanup.toml gives it a floor, though its plan has no disk-cleanup
         self.assertEqual(body["machines"]["members"], ["devbox"])
         self.assertIsInstance(body["machines"]["revision"], int)
 
