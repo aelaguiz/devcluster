@@ -85,6 +85,21 @@ DESKTOP_MACHINE = {
     "core_apps": list,          # per-machine additional protected app/process names or bundle IDs
     "swap_trigger": str,        # per-machine swap trigger override ("" disables early swap trigger)
 }
+# report.toml: a small report a machine posts each time its sync runs, to an address this file names.
+# Its own file so an older engine ignores it. A machine with no `to` sends nothing.
+REPORT = {
+    "timeout": int,  # seconds the extra command and the post may each take
+    "extra": str,    # a command run in the config folder; the JSON object it prints joins the report
+}
+REPORT_TO = {
+    "url": str,  # where the report is posted
+    "key": str,  # a file holding the key sent with it
+}
+REPORT_MACHINE = {
+    "to": str,              # which [to.NAME] this machine reports to
+    "user": str,            # the user who should be at the machine's console
+    "memory_reserve": str,  # free memory the machine should keep, such as "8G"
+}
 
 
 class ConfigError(Exception):
@@ -129,6 +144,7 @@ class Config:
     desktop: dict = field(default_factory=dict)           # desktop.toml's settings
     desktop_machines: dict = field(default_factory=dict)  # desktop.toml's [machines.NAME] tables
     keep_processes: list = field(default_factory=list)    # keep-processes.toml's entries
+    report: dict = field(default_factory=dict)            # report.toml, whole
 
     def setting(self, key, default):
         return self.settings.get(key, default)
@@ -182,6 +198,7 @@ def load(root):
     cleanup, cleanup_machines = _cleanup(root / "cleanup.toml", root, machine_names, errors)
     desktop, desktop_machines = _desktop(root / "desktop.toml", machine_names, errors)
     keep_processes = read_keep_processes(root / "keep-processes.toml", machine_names, errors)
+    report = _report(root / "report.toml", machine_names, errors)
 
     followers = [item for item in items + [i for m in machines.values() for i in m.items] if item.get("from")]
     if followers and not settings.get("follow_folder"):
@@ -189,7 +206,7 @@ def load(root):
 
     if errors:
         raise ConfigError(errors)
-    return Config(root, settings, items, machines, fixer, fixer_machines, cleanup, cleanup_machines, desktop, desktop_machines, keep_processes)
+    return Config(root, settings, items, machines, fixer, fixer_machines, cleanup, cleanup_machines, desktop, desktop_machines, keep_processes, report)
 
 
 def _read(path, errors, required=False):
@@ -423,6 +440,49 @@ def _desktop_settings(data, where, allowed, errors, machine=False):
             if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
                 errors.append(f"{where}: core_apps must be a list of non-empty names")
     return dict(data)
+
+
+def _report(path, machine_names, errors):
+    data = _read(path, errors) if path.exists() else None
+    if data is None:
+        return {}
+    targets, machines = data.pop("to", {}), data.pop("machines", {})
+    _report_settings(data, "report.toml", REPORT, errors)
+    if "extra" in data and "timeout" not in data:
+        errors.append("report.toml: extra needs a timeout")
+    tables = [("to", targets, None), ("machines", machines, machine_names)]
+    for section, entries, names in tables:
+        if not isinstance(entries, dict) or not all(isinstance(entry, dict) for entry in entries.values()):
+            errors.append(f"report.toml: write [{section}.NAME] tables")
+            return {}
+    for name, entry in targets.items():
+        _report_settings(entry, f"report.toml: to.{name}", REPORT_TO, errors)
+        for key in REPORT_TO:
+            if key not in entry:
+                errors.append(f"report.toml: to.{name} needs {key}")
+    for name, entry in machines.items():
+        where = f"report.toml: machines.{name}"
+        if name not in machine_names:
+            errors.append(f"{where}: there is no machines/{name}.toml")
+        _report_settings(entry, where, REPORT_MACHINE, errors)
+        if entry.get("to") is not None and entry["to"] not in targets:
+            errors.append(f"{where}: there is no [to.{entry['to']}]")
+        if entry.get("to") is not None and "timeout" not in data:
+            errors.append(f"{where}: sending a report needs a timeout")
+        if "memory_reserve" in entry and not SIZE_LIMIT.match(str(entry["memory_reserve"]).strip()):
+            errors.append(f"{where}: memory_reserve must be a size such as \"8G\"")
+    return dict(data, to=targets, machines=machines)
+
+
+def _report_settings(data, where, allowed, errors):
+    for key, value in data.items():
+        expected = allowed.get(key)
+        if expected is None:
+            errors.append(f"{where}: unknown setting {key!r}")
+        elif expected is str and (not isinstance(value, str) or not value.strip()):
+            errors.append(f"{where}: {key} must be text")
+        elif expected is int and (not isinstance(value, int) or isinstance(value, bool) or value <= 0):
+            errors.append(f"{where}: {key} must be a whole number of seconds")
 
 
 def size_bytes(text):

@@ -9,6 +9,7 @@ files/                files that [[file]] items put in place
 fixer.toml            optional: the agent that fixes stuck items, and how to reach you
 cleanup.toml          optional: the nightly cleanup command and volume thresholds
 keep-processes.toml   optional: process and app exemptions for desktop cleanup
+report.toml           optional: a report each machine posts when its sync runs
 ```
 
 Check a config before you push it:
@@ -303,3 +304,38 @@ mode = "personal"
 ```
 
 Machines omitted from `desktop.toml` default to `personal`, where `devcluster cleanup close` refuses every close. On `shared` machines, `--method term` is allowed for windowless orphans (`ppid = 1`, no GUI window, no live loopback TCP peer) and `--method quit` is allowed only for app bundles under `agent_app_prefixes`. `core_apps` (top-level or per-machine) adds extra protected process names or bundle IDs on top of the engine's built-in core allowlist.
+
+## report.toml
+
+Optional: a small report a machine posts each time its sync runs, to an address of your own, such as a page that shows whether every machine is checking in. It is a file of its own so an older engine ignores it. A machine whose table names no `to`, or whose key file is missing or empty, sends nothing, and its sync runs exactly as it would without this file.
+
+```toml
+timeout = 5                 # seconds the extra command and the post may each take
+extra = "python3 -B files/report-extra.py"   # optional
+
+[to.site]
+url = "https://status.example.com/in/machine"
+key = "~/secrets/report-key"   # a file holding the key; it goes as "Authorization: Bearer KEY"
+
+[machines.dev-box]
+to = "site"
+user = "builder"            # optional: the user who should be at the console
+memory_reserve = "8G"       # optional: free memory the machine should keep
+
+[machines.laptop]           # no `to`: sends nothing
+```
+
+The report goes once a run, before the run takes its lock, as one JSON object:
+
+| Field | What it is |
+| --- | --- |
+| `machine` | The machine's name. |
+| `run` | The machine's own clock when the report was made, after `extra` finished, in UTC. |
+| `logged_in` | With `user`: whether that user owns the console now. |
+| `disk` | On machines scheduled for `disk-cleanup`: whether every volume passes the [disk check](#cleanuptoml). |
+| `memory` | With `memory_reserve`: whether free memory, as the system counts it (`memory_pressure`'s free percentage on macOS, `MemAvailable` on Linux), is at or above the reserve. |
+| `machines` | `members`: every machine whose table names the same `to`; `revision`: the time of the newest commit that changed `report.toml`, so a receiver can keep the newest list it has seen. |
+
+`extra` runs in the config folder with `DEVCLUSTER_MACHINE` set. The JSON object it prints joins the report, and the fields above win over its own. If it fails, times out or prints something else, the report goes without it.
+
+Nothing about the report can fail, hold up or change a sync beyond its timeouts: it is not retried, and its failure is not reported. A run that restarts itself on a new engine sends no second report.

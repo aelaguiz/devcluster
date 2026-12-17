@@ -16,6 +16,7 @@ from .git import Git, version_text
 from .items import HANDLERS
 from .paths import Layout, clock, now
 from .proc import tail
+from .report import send as send_report
 from .results import BLOCKED, FAILED, WARNING, ItemResult
 
 CARRY = "DEVCLUSTER_CARRY"  # results handed to the new engine after it updates itself
@@ -51,6 +52,8 @@ def run(dry_run=False, only=None, publish=True, quiet=False, argv=None):
         print(f"devcluster isn't set up on this machine ({layout.machine_file} is missing); run devcluster install.", file=sys.stderr)
         return 2
     layout.state.mkdir(parents=True, exist_ok=True)
+    if CARRY not in os.environ:  # a run restarted on its new engine already sent its report
+        send_report(layout, machine)
     held = lock(layout.state / "sync.lock")
     if held is None:
         if not quiet:

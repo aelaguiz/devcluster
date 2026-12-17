@@ -726,3 +726,22 @@ def swap_used_bytes():
     except (OSError, ValueError, IndexError):
         pass
     return None
+
+
+def free_memory_bytes():
+    """Memory free now in bytes, as the system itself counts it, or None if unavailable."""
+    if sys.platform == "darwin":
+        # kern.memorystatus_level is the free percentage `memory_pressure` reports.
+        code, out, _ = _run_cmd(["sysctl", "-n", "kern.memorystatus_level", "hw.memsize"], timeout=5)
+        try:
+            percent, total = (int(value) for value in out.split())
+        except ValueError:
+            return None
+        return total * percent // 100 if code == 0 else None
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
