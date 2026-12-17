@@ -338,4 +338,4 @@ The report goes once a run, before the run takes its lock, as one JSON object:
 
 `extra` runs in the config folder with `DEVCLUSTER_MACHINE` set. The JSON object it prints joins the report, and the fields above win over its own. If it fails, times out or prints something else, the report goes without it.
 
-Nothing about the report can fail, hold up or change a sync beyond its timeouts: it is not retried, and its failure is not reported. A run that restarts itself on a new engine sends no second report.
+A fact that can't be read is left out, and the rest still goes. Nothing about the report can fail, hold up or change a sync beyond its timeouts: it is not retried, and its failure is not reported. A run that restarts itself on a new engine sends no second report.
