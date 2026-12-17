@@ -3,6 +3,7 @@ or a key, and never a reason for a sync to fail."""
 
 import getpass
 import json
+import shutil
 import tempfile
 import textwrap
 import threading
@@ -137,7 +138,7 @@ class ReportSyncTest(ClusterTest):
         self.assertEqual(body["machine"], "devbox")  # the engine's own facts win over the extra command's
         self.assertEqual(body["devices"], {"revision": 1, "members": ["a"]})
         self.assertEqual(body["page"], "site")
-        self.assertIn("logged_in", body)
+        self.assertEqual("logged_in" in body, shutil.which("launchctl") is not None)  # read from launchd, so Macs only
         self.assertNotIn("memory", body)  # no reserve set
         self.assertIs(body["disk"], True)  # cleanup.toml gives it a floor, though its plan has no disk-cleanup
         self.assertEqual(body["machines"]["members"], ["both", "devbox"])  # every machine whose `to` names this page

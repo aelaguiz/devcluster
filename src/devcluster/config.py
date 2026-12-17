@@ -97,7 +97,7 @@ REPORT_TO = {
 }
 REPORT_MACHINE = {
     "to": list,             # which [to.NAME] this machine reports to: one name, or a list of names
-    "user": str,            # the user who should be at the machine's console
+    "user": str,            # the user who should be logged in on the machine's screen
     "memory_reserve": str,  # free memory the machine should keep, such as "8G"
 }
 

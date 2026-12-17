@@ -55,7 +55,11 @@ def facts(config, machine, page):
     mine = config.report["machines"][machine]
     body = {"machine": machine, "run": datetime.fromtimestamp(now(), timezone.utc).isoformat(timespec="seconds")}
     if mine.get("user"):
-        _fact(body, "logged_in", lambda: pwd.getpwuid(os.stat("/dev/console").st_uid).pw_name == mine["user"])
+        # logged_in: the user has a graphical login session on this Mac (launchd keeps a gui/<uid> domain for exactly
+        # that), whether or not another account's session is the one in front.
+        _fact(body, "logged_in", lambda: subprocess.run(
+            ["launchctl", "print", f"gui/{pwd.getpwnam(mine['user']).pw_uid}"], stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=5).returncode == 0)
     if config.cleanup_machines.get(machine, {}).get("floors"):
         from .cleanup import disk_health
         _fact(body, "disk", lambda: all(result.state == OK for result in disk_health(config, machine)))

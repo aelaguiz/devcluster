@@ -319,7 +319,7 @@ key = "~/secrets/report-key"   # a file holding the key; it goes as "Authorizati
 
 [machines.dev-box]
 to = "site"
-user = "builder"            # optional: the user who should be at the console
+user = "builder"            # optional: the user who should be logged in on the screen
 memory_reserve = "8G"       # optional: free memory the machine should keep
 
 [machines.build-box]
@@ -334,7 +334,7 @@ The report goes once a run to each page the machine's `to` names, before the run
 | --- | --- |
 | `machine` | The machine's name. |
 | `run` | The machine's own clock when the report was made, after `extra` finished, in UTC. |
-| `logged_in` | With `user`: whether that user owns the console now. |
+| `logged_in` | With `user`: whether that user has a graphical login session on the Mac now, even behind another account's (macOS only). |
 | `disk` | On machines `cleanup.toml` gives floors: whether every volume passes the [disk check](#cleanuptoml). |
 | `memory` | With `memory_reserve`: whether free memory, as the system counts it (`memory_pressure`'s free percentage on macOS, `MemAvailable` on Linux), is at or above the reserve. |
 | `machines` | `members`: every machine whose `to` names this page; `revision`: the time of the newest commit that changed `report.toml`, so a receiver can keep the newest list it has seen. |
