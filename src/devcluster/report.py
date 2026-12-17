@@ -63,11 +63,11 @@ def facts(config, machine, page):
     if config.cleanup_machines.get(machine, {}).get("floors"):
         from .cleanup import disk_health
         _fact(body, "disk", lambda: all(result.state == OK for result in disk_health(config, machine)))
-    if mine.get("memory_reserve"):
-        from .desktop import free_memory_bytes  # desktop imports keep, which imports sync, which imports this
-        free = free_memory_bytes()
-        if free is not None:
-            body["memory"] = free >= configs.size_bytes(mine["memory_reserve"])
+    # memory: macOS's own verdict on memory pressure is normal (1), not warning (2) or critical (4). Elsewhere
+    # sysctl has no such value, so the fact is left out.
+    _fact(body, "memory", lambda: int(subprocess.run(
+        ["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True, text=True, timeout=5,
+        check=True).stdout) == 1)
     members = sorted(name for name, entry in config.report["machines"].items() if page in configs.report_pages(entry))
     body["machines"] = {"revision": _revision(config.root, "report.toml"), "members": members}
     return body

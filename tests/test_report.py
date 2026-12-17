@@ -4,6 +4,7 @@ or a key, and never a reason for a sync to fail."""
 import getpass
 import json
 import shutil
+import sys
 import tempfile
 import textwrap
 import threading
@@ -56,7 +57,6 @@ class ReportConfigTest(unittest.TestCase):
             [machines.devbox]
             to = "site"
             user = "someone"
-            memory_reserve = "8G"
             [machines.laptop]
             user = "someone"
             [machines.both]
@@ -70,7 +70,6 @@ class ReportConfigTest(unittest.TestCase):
             url = "https://example.invalid/in"
             [machines.devbox]
             to = "elsewhere"
-            memory_reserve = "10%"
             [machines.ghost]
             user = "someone"
             [machines.laptop]
@@ -79,7 +78,7 @@ class ReportConfigTest(unittest.TestCase):
             to = 3
         """))
         for text in ("unknown setting 'colour'", "to.site needs key", "there is no [to.elsewhere]",
-                     "sending a report needs a timeout", "memory_reserve must be a size",
+                     "sending a report needs a timeout",
                      "there is no machines/ghost.toml", "there is no [to.nowhere]",
                      "machines.both: to must be a name or a list of names"):
             self.assertIn(text, errors)
@@ -139,10 +138,23 @@ class ReportSyncTest(ClusterTest):
         self.assertEqual(body["devices"], {"revision": 1, "members": ["a"]})
         self.assertEqual(body["page"], "site")
         self.assertEqual("logged_in" in body, shutil.which("launchctl") is not None)  # read from launchd, so Macs only
-        self.assertNotIn("memory", body)  # no reserve set
+        self.assertEqual("memory" in body, sys.platform == "darwin")  # macOS's own reading, so Macs only
         self.assertIs(body["disk"], True)  # cleanup.toml gives it a floor, though its plan has no disk-cleanup
         self.assertEqual(body["machines"]["members"], ["both", "devbox"])  # every machine whose `to` names this page
         self.assertIsInstance(body["machines"]["revision"], int)
+
+    def test_memory_is_macos_own_pressure_verdict(self):
+        self.devbox.path("report-key").write_text("secret-key\n")
+        folder = self.devbox.path("fake-sysctl")
+        folder.mkdir()
+        sysctl = folder / "sysctl"
+        path = f"{folder}:{self.devbox.env()['PATH']}"
+        for script, memory in (("echo 1", True), ("echo 2", False), ("echo 4", False), ("exit 1", None)):
+            sysctl.write_text(f"#!/bin/sh\n{script}\n")
+            sysctl.chmod(0o755)
+            self.devbox.sync(PATH=path)
+            body = self.server.posts[-1][1]
+            self.assertEqual(body.get("memory"), memory, script)  # normal, warning, critical, unreadable: left out
 
     def test_machine_without_an_address_sends_nothing(self):
         self.laptop.path("report-key").write_text("secret-key\n")

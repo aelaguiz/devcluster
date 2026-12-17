@@ -98,7 +98,6 @@ REPORT_TO = {
 REPORT_MACHINE = {
     "to": list,             # which [to.NAME] this machine reports to: one name, or a list of names
     "user": str,            # the user who should be logged in on the machine's screen
-    "memory_reserve": str,  # free memory the machine should keep, such as "8G"
 }
 
 
@@ -470,8 +469,6 @@ def _report(path, machine_names, errors):
                 errors.append(f"{where}: there is no [to.{page}]")
         if entry.get("to") is not None and "timeout" not in data:
             errors.append(f"{where}: sending a report needs a timeout")
-        if "memory_reserve" in entry and not SIZE_LIMIT.match(str(entry["memory_reserve"]).strip()):
-            errors.append(f"{where}: memory_reserve must be a size such as \"8G\"")
     return dict(data, to=targets, machines=machines)
 
 
