@@ -96,7 +96,7 @@ REPORT_TO = {
     "key": str,  # a file holding the key sent with it
 }
 REPORT_MACHINE = {
-    "to": str,              # which [to.NAME] this machine reports to
+    "to": list,             # which [to.NAME] this machine reports to: one name, or a list of names
     "user": str,            # the user who should be at the machine's console
     "memory_reserve": str,  # free memory the machine should keep, such as "8G"
 }
@@ -465,8 +465,9 @@ def _report(path, machine_names, errors):
         if name not in machine_names:
             errors.append(f"{where}: there is no machines/{name}.toml")
         _report_settings(entry, where, REPORT_MACHINE, errors)
-        if entry.get("to") is not None and entry["to"] not in targets:
-            errors.append(f"{where}: there is no [to.{entry['to']}]")
+        for page in report_pages(entry):
+            if page not in targets:
+                errors.append(f"{where}: there is no [to.{page}]")
         if entry.get("to") is not None and "timeout" not in data:
             errors.append(f"{where}: sending a report needs a timeout")
         if "memory_reserve" in entry and not SIZE_LIMIT.match(str(entry["memory_reserve"]).strip()):
@@ -483,6 +484,20 @@ def _report_settings(data, where, allowed, errors):
             errors.append(f"{where}: {key} must be text")
         elif expected is int and (not isinstance(value, int) or isinstance(value, bool) or value <= 0):
             errors.append(f"{where}: {key} must be a whole number of seconds")
+        elif expected is list and not (_name(value) or isinstance(value, list) and value and all(map(_name, value))):
+            errors.append(f"{where}: {key} must be a name or a list of names")
+
+
+def _name(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def report_pages(entry):
+    """The pages a report.toml machine table sends to: its `to`, one name or a list of names."""
+    named = entry.get("to")
+    if isinstance(named, str):
+        return [named]
+    return [page for page in named if isinstance(page, str)] if isinstance(named, list) else []
 
 
 def size_bytes(text):

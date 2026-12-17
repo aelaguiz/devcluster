@@ -322,10 +322,13 @@ to = "site"
 user = "builder"            # optional: the user who should be at the console
 memory_reserve = "8G"       # optional: free memory the machine should keep
 
+[machines.build-box]
+to = ["site", "other-site"] # a list: the same facts go to each, with that page's own address and key
+
 [machines.laptop]           # no `to`: sends nothing
 ```
 
-The report goes once a run, before the run takes its lock, as one JSON object:
+The report goes once a run to each page the machine's `to` names, before the run takes its lock, as one JSON object:
 
 | Field | What it is |
 | --- | --- |
@@ -334,8 +337,8 @@ The report goes once a run, before the run takes its lock, as one JSON object:
 | `logged_in` | With `user`: whether that user owns the console now. |
 | `disk` | On machines `cleanup.toml` gives floors: whether every volume passes the [disk check](#cleanuptoml). |
 | `memory` | With `memory_reserve`: whether free memory, as the system counts it (`memory_pressure`'s free percentage on macOS, `MemAvailable` on Linux), is at or above the reserve. |
-| `machines` | `members`: every machine whose table names the same `to`; `revision`: the time of the newest commit that changed `report.toml`, so a receiver can keep the newest list it has seen. |
+| `machines` | `members`: every machine whose `to` names this page; `revision`: the time of the newest commit that changed `report.toml`, so a receiver can keep the newest list it has seen. |
 
-`extra` runs in the config folder with `DEVCLUSTER_MACHINE` set. The JSON object it prints joins the report, and the fields above win over its own. If it fails, times out or prints something else, the report goes without it.
+`extra` runs in the config folder, once for each page, with `DEVCLUSTER_MACHINE` set to the machine's name and `DEVCLUSTER_TO` to the page's. The JSON object it prints joins the report, and the fields above win over its own. If it fails, times out or prints something else, the report goes without it.
 
-A fact that can't be read is left out, and the rest still goes. Nothing about the report can fail, hold up or change a sync beyond its timeouts: it is not retried, and its failure is not reported. A run that restarts itself on a new engine sends no second report.
+A fact that can't be read is left out, and the rest still goes. Nothing about the report can fail, hold up or change a sync beyond its timeouts: it is not retried, its failure is not reported, and one page's failing doesn't stop the next page's. A run that restarts itself on a new engine sends no second report.

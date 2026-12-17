@@ -1,7 +1,8 @@
-"""The report a machine posts each time its sync runs, to the address its config's report.toml names.
+"""The report a machine posts each time its sync runs, to each page its config's report.toml names.
 
-It goes once, before the sync takes its lock. Nothing in it can fail the sync, hold it up past its
-timeout or change what the sync does, and with no address or no key it sends nothing at all.
+It goes once to each page, before the sync takes its lock. Nothing in it can fail the sync, hold it up
+past its timeouts or change what the sync does, one page's failing never stops the next page's, and a
+page with no address or no key is sent nothing at all.
 """
 
 import json
@@ -19,23 +20,27 @@ from .results import OK
 
 def send(layout, machine):
     try:
-        _send(layout, machine)
+        config = configs.load(layout.config)
+        pages = configs.report_pages(config.report.get("machines", {}).get(machine, {}))
     except Exception:
-        pass  # a report that can't go is simply not sent; the next sync sends the next one
+        return  # a config that can't be read sends nothing
+    for page in pages:
+        try:
+            _send(config, machine, page)
+        except Exception:
+            pass  # a report that can't go is simply not sent; the next sync sends the next one
 
 
-def _send(layout, machine):
-    config = configs.load(layout.config)
-    mine = config.report.get("machines", {}).get(machine, {})
-    target = config.report.get("to", {}).get(mine.get("to"))
+def _send(config, machine, page):
+    target = config.report.get("to", {}).get(page)
     if target is None:
         return
     key = Path(target["key"]).expanduser().read_text().strip()
     if not key:
         return
     timeout = config.report["timeout"]
-    body = _extra(config, machine, timeout) if config.report.get("extra") else {}
-    body.update(facts(config, machine))
+    body = _extra(config, machine, page, timeout) if config.report.get("extra") else {}
+    body.update(facts(config, machine, page))
     request = urllib.request.Request(target["url"], data=json.dumps(body).encode(), method="POST",
                                      headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                                               # urllib's own name for itself is refused by some hosts' bot checks
@@ -43,10 +48,10 @@ def _send(layout, machine):
     urllib.request.urlopen(request, timeout=timeout).close()
 
 
-def facts(config, machine):
-    """What the machine reads about itself now. A fact its report.toml entry doesn't set, or that can't be read, is
-    left out, and the rest still goes. `run` is read first, after the extra command has finished, so whatever that
-    command read came before it."""
+def facts(config, machine, page):
+    """What the machine reads about itself now, for one page. A fact its report.toml entry doesn't set, or that can't
+    be read, is left out, and the rest still goes. `run` is read first, after the extra command has finished, so
+    whatever that command read came before it."""
     mine = config.report["machines"][machine]
     body = {"machine": machine, "run": datetime.fromtimestamp(now(), timezone.utc).isoformat(timespec="seconds")}
     if mine.get("user"):
@@ -59,7 +64,7 @@ def facts(config, machine):
         free = free_memory_bytes()
         if free is not None:
             body["memory"] = free >= configs.size_bytes(mine["memory_reserve"])
-    members = sorted(name for name, entry in config.report["machines"].items() if entry.get("to") == mine["to"])
+    members = sorted(name for name, entry in config.report["machines"].items() if page in configs.report_pages(entry))
     body["machines"] = {"revision": _revision(config.root, "report.toml"), "members": members}
     return body
 
@@ -78,11 +83,11 @@ def _revision(root, path):
     return int(done.stdout)
 
 
-def _extra(config, machine, timeout):
+def _extra(config, machine, page, timeout):
     try:
         done = subprocess.run(["/bin/sh", "-c", config.report["extra"]], cwd=config.root, capture_output=True,
                               text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                              env=dict(os.environ, DEVCLUSTER_MACHINE=machine))
+                              env=dict(os.environ, DEVCLUSTER_MACHINE=machine, DEVCLUSTER_TO=page))
         extra = json.loads(done.stdout) if done.returncode == 0 else {}
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}

@@ -30,7 +30,7 @@ class ReportConfigTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory(prefix="devcluster-report-cfg-")
         self.root = Path(self._tmp.name)
         (self.root / "machines").mkdir()
-        for name in ("devbox", "laptop"):
+        for name in ("devbox", "laptop", "both"):
             (self.root / "machines" / f"{name}.toml").write_text("")
         (self.root / "cluster.toml").write_text("")
 
@@ -58,6 +58,8 @@ class ReportConfigTest(unittest.TestCase):
             memory_reserve = "8G"
             [machines.laptop]
             user = "someone"
+            [machines.both]
+            to = ["site"]
         """), [])
 
     def test_invalid_report_rejected(self):
@@ -70,34 +72,52 @@ class ReportConfigTest(unittest.TestCase):
             memory_reserve = "10%"
             [machines.ghost]
             user = "someone"
+            [machines.laptop]
+            to = ["site", "nowhere"]
+            [machines.both]
+            to = 3
         """))
         for text in ("unknown setting 'colour'", "to.site needs key", "there is no [to.elsewhere]",
                      "sending a report needs a timeout", "memory_reserve must be a size",
-                     "there is no machines/ghost.toml"):
+                     "there is no machines/ghost.toml", "there is no [to.nowhere]",
+                     "machines.both: to must be a name or a list of names"):
             self.assertIn(text, errors)
+
+
+def receiver():
+    server = HTTPServer(("127.0.0.1", 0), Receiver)
+    server.posts = []
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 class ReportSyncTest(ClusterTest):
     def setUp(self):
         super().setUp()
-        self.server = HTTPServer(("127.0.0.1", 0), Receiver)
-        self.server.posts = []
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.server, self.other = receiver(), receiver()
         self.addCleanup(self.server.server_close)
-        self.world.config("", {"devbox": 'mode = "on"\n', "laptop": 'mode = "on"\n'}, {
+        self.addCleanup(self.other.server_close)
+        on = 'mode = "on"\n'
+        self.world.config("", {"devbox": on, "laptop": on, "both": on}, {
             "report.toml": textwrap.dedent(f"""\
                 timeout = 5
-                extra = "cat extra.json"
+                extra = "sh extra.sh"
                 [to.site]
                 url = "http://127.0.0.1:{self.server.server_port}/in"
                 key = "~/report-key"
+                [to.other]
+                url = "http://127.0.0.1:{self.other.server_port}/in"
+                key = "~/other-key"
                 [machines.devbox]
                 to = "site"
                 user = "{getpass.getuser()}"
                 [machines.laptop]
                 user = "{getpass.getuser()}"
+                [machines.both]
+                to = ["other", "site"]
             """),
-            "extra.json": '{"devices": {"revision": 1, "members": ["a"]}, "machine": "not-this"}',
+            # the extra is told which page it is building for
+            "extra.sh": """printf '{"devices": {"revision": 1, "members": ["a"]}, "machine": "not-this", "page": "%s"}' "$DEVCLUSTER_TO"\n""",
             "cleanup.toml": '[machines.devbox]\nfloors = { "/" = "1K" }\n',
         })
         self.devbox = self.world.machine("devbox")
@@ -116,16 +136,40 @@ class ReportSyncTest(ClusterTest):
         self.assertEqual(key, "Bearer secret-key")
         self.assertEqual(body["machine"], "devbox")  # the engine's own facts win over the extra command's
         self.assertEqual(body["devices"], {"revision": 1, "members": ["a"]})
+        self.assertEqual(body["page"], "site")
         self.assertIn("logged_in", body)
         self.assertNotIn("memory", body)  # no reserve set
         self.assertIs(body["disk"], True)  # cleanup.toml gives it a floor, though its plan has no disk-cleanup
-        self.assertEqual(body["machines"]["members"], ["devbox"])
+        self.assertEqual(body["machines"]["members"], ["both", "devbox"])  # every machine whose `to` names this page
         self.assertIsInstance(body["machines"]["revision"], int)
 
     def test_machine_without_an_address_sends_nothing(self):
         self.laptop.path("report-key").write_text("secret-key\n")
         self.laptop.sync()
         self.assertEqual(self.server.posts, [])
+
+    def test_a_machine_naming_two_pages_sends_each_its_own(self):
+        both = self.world.machine("both")
+        both.path("report-key").write_text("site-key\n")
+        both.path("other-key").write_text("other-key\n")
+        both.sync()
+        [(site_key, site)], [(other_key, other)] = self.server.posts, self.other.posts
+        self.assertEqual((site_key, site["page"], site["machines"]["members"]), ("Bearer site-key", "site", ["both", "devbox"]))
+        self.assertEqual((other_key, other["page"], other["machines"]["members"]), ("Bearer other-key", "other", ["both"]))
+        self.assertEqual(site["machine"], "both")
+        self.assertNotIn("disk", site)  # cleanup.toml gives it no floors
+
+    def test_one_page_failing_leaves_the_others_send_and_the_sync(self):
+        both = self.world.machine("both")
+        both.path("report-key").write_text("site-key\n")
+        both.path("other-key").write_text("other-key\n")
+        before = both.sync()
+        self.other.shutdown()
+        self.other.server_close()  # "other" comes first in its list, and can no longer be reached
+        after = both.sync()
+        self.assertEqual(len(self.server.posts), 2)
+        self.assertEqual([(i["name"], i["state"]) for i in after["items"]],
+                         [(i["name"], i["state"]) for i in before["items"]])
 
     def test_unreachable_address_leaves_the_sync_as_it_was(self):
         self.devbox.path("report-key").write_text("secret-key\n")
