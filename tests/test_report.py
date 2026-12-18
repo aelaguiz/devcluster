@@ -20,8 +20,11 @@ class Receiver(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         self.server.posts.append((self.headers["Authorization"], json.loads(body)))
-        self.send_response(204)
+        status, answer = self.server.answer
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(answer)))
         self.end_headers()
+        self.wfile.write(answer)
 
     def log_message(self, *args):
         pass
@@ -32,7 +35,7 @@ class ReportConfigTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory(prefix="devcluster-report-cfg-")
         self.root = Path(self._tmp.name)
         (self.root / "machines").mkdir()
-        for name in ("devbox", "laptop", "both"):
+        for name in ("devbox", "laptop", "both", "spare"):
             (self.root / "machines" / f"{name}.toml").write_text("")
         (self.root / "cluster.toml").write_text("")
 
@@ -61,6 +64,9 @@ class ReportConfigTest(unittest.TestCase):
             user = "someone"
             [machines.both]
             to = ["site"]
+            [machines.spare]
+            to = "site"
+            roster = false
         """), [])
 
     def test_invalid_report_rejected(self):
@@ -76,17 +82,21 @@ class ReportConfigTest(unittest.TestCase):
             to = ["site", "nowhere"]
             [machines.both]
             to = 3
+            [machines.spare]
+            roster = "no"
         """))
         for text in ("unknown setting 'colour'", "to.site needs key", "there is no [to.elsewhere]",
                      "sending a report needs a timeout",
                      "there is no machines/ghost.toml", "there is no [to.nowhere]",
-                     "machines.both: to must be a name or a list of names"):
+                     "machines.both: to must be a name or a list of names",
+                     "machines.spare: roster must be true or false"):
             self.assertIn(text, errors)
 
 
 def receiver():
     server = HTTPServer(("127.0.0.1", 0), Receiver)
     server.posts = []
+    server.answer = (204, b"")
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -98,7 +108,7 @@ class ReportSyncTest(ClusterTest):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.other.server_close)
         on = 'mode = "on"\n'
-        self.world.config("", {"devbox": on, "laptop": on, "both": on}, {
+        self.world.config("", {"devbox": on, "laptop": on, "both": on, "spare": on}, {
             "report.toml": textwrap.dedent(f"""\
                 timeout = 5
                 extra = "sh extra.sh"
@@ -115,9 +125,13 @@ class ReportSyncTest(ClusterTest):
                 user = "{getpass.getuser()}"
                 [machines.both]
                 to = ["other", "site"]
+                [machines.spare]
+                to = "site"
+                user = "{getpass.getuser()}"
+                roster = false
             """),
-            # the extra is told which page it is building for
-            "extra.sh": """printf '{"devices": {"revision": 1, "members": ["a"]}, "machine": "not-this", "page": "%s"}' "$DEVCLUSTER_TO"\n""",
+            # the extra is told which page it is building for, and where that page's answer is kept
+            "extra.sh": """printf '{"devices": {"revision": 1, "members": ["a"]}, "machine": "not-this", "page": "%s", "answer": "%s"}' "$DEVCLUSTER_TO" "$DEVCLUSTER_ANSWER"\n""",
             "cleanup.toml": '[machines.devbox]\nfloors = { "/" = "1K" }\n',
         })
         self.devbox = self.world.machine("devbox")
@@ -140,7 +154,9 @@ class ReportSyncTest(ClusterTest):
         self.assertEqual("logged_in" in body, shutil.which("launchctl") is not None)  # read from launchd, so Macs only
         self.assertEqual("memory" in body, sys.platform == "darwin")  # macOS's own reading, so Macs only
         self.assertIs(body["disk"], True)  # cleanup.toml gives it a floor, though its plan has no disk-cleanup
-        self.assertEqual(body["machines"]["members"], ["both", "devbox"])  # every machine whose `to` names this page
+        self.assertEqual(body["machines"]["members"], ["both", "devbox"])  # every machine whose `to` names this page,
+        # except one off the roster
+        self.assertNotIn("roster", body)
         self.assertIsInstance(body["machines"]["revision"], int)
 
     def test_memory_is_macos_own_pressure_verdict(self):
@@ -155,6 +171,54 @@ class ReportSyncTest(ClusterTest):
             self.devbox.sync(PATH=path)
             body = self.server.posts[-1][1]
             self.assertEqual(body.get("memory"), memory, script)  # normal, warning, critical, unreadable: left out
+
+    def test_a_machine_off_the_roster_reports_without_being_expected(self):
+        spare = self.world.machine("spare")
+        spare.path("report-key").write_text("secret-key\n")
+        spare.sync()
+        [(_, body)] = self.server.posts
+        self.assertEqual((body["machine"], body["roster"], body["page"]), ("spare", False, "site"))  # its extra still runs
+        self.assertEqual(body["machines"]["members"], ["both", "devbox"])  # not among the machines the page expects
+        for fact in ("logged_in", "disk", "memory"):
+            self.assertNotIn(fact, body)  # none of what a page reads to watch a machine, so nothing a Linux one lacks
+
+    def answer(self, machine, page="site"):
+        path = machine.dc / "state" / "report" / f"answer-{page}.json"
+        return path.read_bytes() if path.exists() else None
+
+    def test_a_page_answer_is_kept_for_the_next_extra(self):
+        self.devbox.path("report-key").write_text("secret-key\n")
+        self.server.answer = (200, b'{"kept_from": 1797561242123}')
+        self.devbox.sync()
+        kept = self.devbox.dc / "state" / "report" / "answer-site.json"
+        self.assertEqual(self.server.posts[0][1]["answer"], str(kept))  # told before the file exists
+        self.assertEqual(self.answer(self.devbox), b'{"kept_from": 1797561242123}')  # as it came
+
+        self.server.answer = (204, b"")  # a 2xx with nothing in it is kept as nothing
+        self.devbox.sync()
+        self.assertEqual(self.answer(self.devbox), b"")
+
+        self.server.answer = (200, b'{"kept_from": 1}')
+        self.devbox.sync()
+        for status, body in ((500, b'{"kept_from": 2}'), (200, b"x" * 9000)):  # a failure, an answer too long
+            self.server.answer = (status, body)
+            self.devbox.sync()
+            self.assertEqual(self.answer(self.devbox), b'{"kept_from": 1}')
+        self.server.shutdown()
+        self.server.server_close()  # nothing answers
+        self.devbox.sync()
+        self.assertEqual(self.answer(self.devbox), b'{"kept_from": 1}')
+        self.assertEqual(sorted(p.name for p in kept.parent.iterdir()), ["answer-site.json"])  # no temporary left
+
+    def test_each_page_keeps_its_own_answer(self):
+        both = self.world.machine("both")
+        both.path("report-key").write_text("site-key\n")
+        both.path("other-key").write_text("other-key\n")
+        self.server.answer, self.other.answer = (200, b'{"kept_from": 1}'), (200, b'{"kept_from": 2}')
+        both.sync()
+        self.assertEqual((self.answer(both, "site"), self.answer(both, "other")),
+                         (b'{"kept_from": 1}', b'{"kept_from": 2}'))
+        self.assertNotEqual(self.server.posts[0][1]["answer"], self.other.posts[0][1]["answer"])
 
     def test_machine_without_an_address_sends_nothing(self):
         self.laptop.path("report-key").write_text("secret-key\n")

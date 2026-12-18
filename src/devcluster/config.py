@@ -98,6 +98,7 @@ REPORT_TO = {
 REPORT_MACHINE = {
     "to": list,             # which [to.NAME] this machine reports to: one name, or a list of names
     "user": str,            # the user who should be logged in on the machine's screen
+    "roster": bool,         # false: reports, but is left out of the machines a page expects to hear from
 }
 
 
@@ -479,6 +480,8 @@ def _report_settings(data, where, allowed, errors):
             errors.append(f"{where}: unknown setting {key!r}")
         elif expected is str and (not isinstance(value, str) or not value.strip()):
             errors.append(f"{where}: {key} must be text")
+        elif expected is bool and not isinstance(value, bool):
+            errors.append(f"{where}: {key} must be true or false")
         elif expected is int and (not isinstance(value, int) or isinstance(value, bool) or value <= 0):
             errors.append(f"{where}: {key} must be a whole number of seconds")
         elif expected is list and not (_name(value) or isinstance(value, list) and value and all(map(_name, value))):

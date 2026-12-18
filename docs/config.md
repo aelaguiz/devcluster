@@ -324,6 +324,10 @@ user = "builder"            # optional: the user who should be logged in on the 
 [machines.build-box]
 to = ["site", "other-site"] # a list: the same facts go to each, with that page's own address and key
 
+[machines.spare-box]
+to = "site"
+roster = false              # optional: reports, but no page expects to hear from it
+
 [machines.laptop]           # no `to`: sends nothing
 ```
 
@@ -336,8 +340,11 @@ The report goes once a run to each page the machine's `to` names, before the run
 | `logged_in` | With `user`: whether that user has a graphical login session on the Mac now, even behind another account's (macOS only). |
 | `disk` | On machines `cleanup.toml` gives floors: whether every volume passes the [disk check](#cleanuptoml). |
 | `memory` | Whether macOS itself says the machine's memory pressure is normal (`kern.memorystatus_vm_pressure_level` is 1), rather than warning or critical (macOS only). |
-| `machines` | `members`: every machine whose `to` names this page; `revision`: the time of the newest commit that changed `report.toml`, so a receiver can keep the newest list it has seen. |
+| `machines` | `members`: every machine whose `to` names this page, except those with `roster = false`; `revision`: the time of the newest commit that changed `report.toml`, so a receiver can keep the newest list it has seen. |
+| `roster` | `false` on a machine whose table says `roster = false`. Such a report carries none of `logged_in`, `disk` and `memory`, so it asks nothing of the machine that a Linux machine lacks; `extra` still runs. |
 
-`extra` runs in the config folder, once for each page, with `DEVCLUSTER_MACHINE` set to the machine's name and `DEVCLUSTER_TO` to the page's. The JSON object it prints joins the report, and the fields above win over its own. If it fails, times out or prints something else, the report goes without it.
+`extra` runs in the config folder, once for each page, with `DEVCLUSTER_MACHINE` set to the machine's name, `DEVCLUSTER_TO` to the page's, and `DEVCLUSTER_ANSWER` to the file that keeps that page's answer. The JSON object it prints joins the report, and the fields above win over its own. If it fails, times out or prints something else, the report goes without it.
+
+When a page answers a report with a 2xx status, its body, as it came, is written to that page's answer file (`state/report/answer-PAGE.json` in the devcluster folder) by write-then-rename, so the next run's `extra` can read it. `DEVCLUSTER_ANSWER` is set whether or not the file exists yet. A failed post, a status other than 2xx, or a body over 8 KB leaves the file as it was.
 
 A fact that can't be read is left out, and the rest still goes. Nothing about the report can fail, hold up or change a sync beyond its timeouts: it is not retried, its failure is not reported, and one page's failing doesn't stop the next page's. A run that restarts itself on a new engine sends no second report.
