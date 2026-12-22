@@ -6,6 +6,7 @@ import io
 import os
 import plistlib
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -125,6 +126,13 @@ class TimerFiles(unittest.TestCase):
         self.assertEqual(plist["ProcessType"], "Background")
         self.assertTrue(plist["LowPriorityIO"])
         self.assertEqual(plist["EnvironmentVariables"]["PATH"], "/opt/homebrew/bin:/usr/bin:/bin")
+        self.assertNotIn("LimitLoadToSessionType", plist)
+
+    def test_launchd_plist_background(self):
+        layout = Layout("/Users/me/.devcluster")
+        plist = plistlib.loads(launchd_plist(layout, 120, "/usr/bin:/bin", background=True))
+        self.assertEqual(plist["LimitLoadToSessionType"], "Background")
+        self.assertEqual(plist["ProgramArguments"], ["/Users/me/.devcluster/engine/bin/devcluster", "sync", "--quiet"])
 
     def test_systemd_units(self):
         service, timer = systemd_units(Layout("/home/me/.devcluster"), 120, "/usr/bin:/bin")
@@ -160,11 +168,44 @@ class TimerPath(ClusterTest):
         home = Path(self.world.root) / "home"
         scheduled = []
         env = {"DEVCLUSTER_HOME": str(home / ".devcluster"), "PATH": SESSION_PATH}
-        with mock.patch.dict(os.environ, env), mock.patch.object(installer, "_schedule", lambda layout, interval, path: scheduled.append(path) or []):
+        with mock.patch.dict(os.environ, env), mock.patch.object(installer, "_schedule", lambda layout, interval, path: scheduled.append(path) or []), \
+                mock.patch.object(installer, "installed_timer", lambda: (None, None)):
             with contextlib.redirect_stdout(io.StringIO()):
                 code = installer.install("laptop", str(self.world.github / "config.git"), engine_url=self.world.engine(), bin_dir=home / "bin")
         self.assertEqual(code, 0)
         self.assertEqual(scheduled, ["/opt/homebrew/bin:/Users/me/.local/bin:/usr/bin:/bin"])
+
+    def test_install_fails_when_the_timer_isnt_replaced(self):
+        self.world.config('[devcluster]\n', {"laptop": 'mode = "on"'})
+        home = Path(self.world.root) / "home"
+        env = {"DEVCLUSTER_HOME": str(home / ".devcluster"), "PATH": SESSION_PATH}
+        for said, expected in (("a sync held the lock for 10 minutes, so the timer was left as it was", 1), ("", 0)):
+            with self.subTest(said=said):
+                loaded = (None, said) if said else ("user/501", "")
+                with mock.patch.dict(os.environ, env), mock.patch.object(installer.sys, "platform", "darwin"), \
+                        mock.patch.object(installer, "_load_timer", lambda content: loaded), \
+                        mock.patch.object(installer, "installed_timer", lambda: (None, None)):
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        code = installer.install("laptop", str(self.world.github / "config.git"), engine_url=self.world.engine(), bin_dir=home / "bin")
+                self.assertEqual(code, expected)
+                if said:
+                    self.assertIn(said, err.getvalue())
+                else:
+                    self.assertIn("in user/501", out.getvalue())
+
+    def test_install_again_keeps_the_timers_cadence_and_path(self):
+        self.world.config('[devcluster]\n', {"laptop": 'mode = "on"'})
+        home = Path(self.world.root) / "home"
+        scheduled = []
+        env = {"DEVCLUSTER_HOME": str(home / ".devcluster"), "PATH": SESSION_PATH}
+        with mock.patch.dict(os.environ, env), mock.patch.object(installer, "_schedule", lambda layout, interval, path: scheduled.append((interval, path)) or []), \
+                mock.patch.object(installer, "installed_timer", lambda: (300, "/usr/local/bin:/usr/bin:/bin")):
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = installer.install("laptop", str(self.world.github / "config.git"), engine_url=self.world.engine(), bin_dir=home / "bin")
+        self.assertEqual(code, 0)
+        expected = (300, "/usr/local/bin:/usr/bin:/bin") if sys.platform == "darwin" else (120, "/opt/homebrew/bin:/Users/me/.local/bin:/usr/bin:/bin")
+        self.assertEqual(scheduled, [expected])
 
 
 class StatusText(unittest.TestCase):
