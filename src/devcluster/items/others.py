@@ -186,18 +186,22 @@ def sync_secrets(item, ctx):
     # the decrypted files changed since it failed, retry instead of blocking for good.
     memory = ctx.mem(item)
     retrying = "decrypt_pending" in memory
+    edited = False
     if retrying and _plaintext(git, _own(item, ctx)) != memory.get("plaintext"):
         # Something wrote here since: an edit nobody has published, or someone (often the fixer)
         # finishing what the decrypt couldn't. Once every plain file matches Git, a decrypt has
         # nothing left to overwrite, and the failed one is behind us.
-        if not shell(item.get("check"), cwd=path, timeout=timeout).ok:
+        if shell(item.get("check"), cwd=path, timeout=timeout).ok:
+            if not ctx.dry_run:
+                memory.pop("decrypt_pending", None)
+                memory.pop("plaintext", None)
+            retrying = False
+        elif item.get("publish"):
+            edited = True  # its publish command sends the edit out, then the decrypt is retried
+        else:
             return result(item, BLOCKED, "a decrypt failed on an earlier run, and a decrypted file here has changed since, so devcluster won't decrypt over it. Run the check by hand to see which file")
-        if not ctx.dry_run:
-            memory.pop("decrypt_pending", None)
-            memory.pop("plaintext", None)
-        retrying = False
     if item.get("publish"):
-        return _both_ways(item, ctx, git, branch, timeout, retrying)
+        return _both_ways(item, ctx, git, branch, timeout, retrying, edited)
     if not retrying:
         checked = shell(item.get("check"), cwd=path, timeout=timeout)
         if not checked.ok:
@@ -224,15 +228,17 @@ def sync_secrets(item, ctx):
     return _decrypt(item, ctx, git, timeout, f"pulled {plural(behind, 'commit')}" + _cleared(cleared))
 
 
-def _both_ways(item, ctx, git, branch, timeout, retrying):
+def _both_ways(item, ctx, git, branch, timeout, retrying, edited=False):
     """A secrets repo with a publish command also sends this machine's changes out: the command
     writes them into the files Git tracks, devcluster commits them, exchanges commits with origin
-    the way it does for a repo, then decrypts whatever came in. After a failed decrypt nothing is
-    published until a decrypt succeeds, since the files here may be a mix of old and new."""
+    the way it does for a repo, then decrypts whatever came in. After a failed decrypt the decrypt
+    is retried first, unless a file here has been edited since. Then the publish goes first, or the
+    edit and the decrypt would wait for each other for good (Mini 4, December 24: seven hours). The
+    publish command must leave alone a file that is only behind Git's copy, as fleet-secrets' does."""
     if ctx.dry_run:
         return _would_both_ways(item, git, branch, timeout, retrying)
     done = []
-    if not retrying:
+    if edited or not retrying:
         published = shell(item.get("publish"), cwd=git.path, timeout=timeout)
         if not published.ok:
             how = "timed out" if published.timed_out else f"failed (exit {published.code})"
@@ -240,6 +246,7 @@ def _both_ways(item, ctx, git, branch, timeout, retrying):
         stopped = _commit(item, ctx, git, done)
         if stopped:
             return stopped
+    if not retrying:
         # Pulling decrypts over the files here, so anything the publish missed has to stop the run.
         checked = shell(item.get("check"), cwd=git.path, timeout=timeout)
         if not checked.ok:
