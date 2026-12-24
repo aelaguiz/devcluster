@@ -566,6 +566,26 @@ class PublishedSecrets(ClusterTest):
         self.assertTrue(self.origin_has("app.env", self.EDITED))
         self.assertNoLeak()
 
+    def test_a_failed_decrypt_with_an_edit_since_publishes_it_and_catches_up(self):
+        # Mini 4 on December 24: someone edited a file here after a decrypt failed, and for seven
+        # hours the edit waited for the decrypt while the decrypt waited for the edit.
+        self.laptop.path(".fail-decrypt").write_text("")
+        self.world.commit("secrets", {"encrypted/new.env.enc": base64.b64encode(b"NEW=1\n").decode()})
+        self.laptop.sync()
+        self.assertState(self.laptop, "secrets", "failed", "decrypting failed")
+        self.laptop.path(".fail-decrypt").unlink()
+        self.laptop.path("secrets/local/app.env").write_text(self.EDITED)
+        self.world.commit("secrets", {"encrypted/later.env.enc": base64.b64encode(b"LATER=1\n").decode()})
+        self.laptop.sync()
+        self.assertState(self.laptop, "secrets", "changed", "published 1 changed file")
+        self.assertTrue(self.origin_has("app.env", self.EDITED))
+        self.assertEqual(self.laptop.path("secrets/local/app.env").read_text(), self.EDITED)
+        self.assertEqual(self.laptop.path("secrets/local/new.env").read_text(), "NEW=1\n")
+        self.assertEqual(self.laptop.path("secrets/local/later.env").read_text(), "LATER=1\n")
+        self.laptop.sync()
+        self.assertState(self.laptop, "secrets", "ok")
+        self.assertNoLeak()
+
     def test_a_failed_decrypt_is_retried_before_anything_is_published(self):
         self.laptop.path(".fail-decrypt").write_text("")
         self.world.commit("secrets", {"encrypted/new.env.enc": base64.b64encode(b"NEW=1\n").decode()})
