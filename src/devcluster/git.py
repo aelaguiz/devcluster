@@ -67,6 +67,10 @@ class Git:
         result = self.run(*args, timeout=timeout)
         return result.out.strip() if result.ok else None
 
+    def partial(self):
+        """True when this checkout left some history on the remote, for Git to download when it's needed."""
+        return bool(self.out("config", "--get-regexp", r"^remote\..*\.promisor$", timeout=60))
+
     def is_checkout(self):
         """True when this folder is the top of a Git working tree, not just inside one."""
         top = self.out("rev-parse", "--show-toplevel", timeout=60)
