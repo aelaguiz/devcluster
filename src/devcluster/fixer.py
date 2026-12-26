@@ -509,6 +509,10 @@ def save(git, machine, item, now, in_way=(), push=True, here=None, untracked=Tru
         return {"error": f"made the saved commit {sha[:10]} but couldn't name a branch for it: {named.first_line()}", "commit": sha}
     saved = {"branch": branch, "commit": sha, "pushed": False, "untracked": untracked}
     if push:
+        if git.partial():
+            # When origin has moved on, its branch tips no longer show Git which history this checkout shares with
+            # it. A push then downloads every old file left there and sends them all back. Fetching first avoids that.
+            git.run("fetch", "--quiet", "origin", timeout=120)
         pushed = git.run("push", "--quiet", "origin", f"{sha}:refs/heads/{branch}", timeout=int(item.get("timeout", 600)))
         saved["pushed"] = pushed.ok
         if not pushed.ok:
