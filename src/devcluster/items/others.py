@@ -336,11 +336,15 @@ def _decrypt(item, ctx, git, timeout, done):
         memory.update(decrypt_pending=git.rev("HEAD"), plaintext=_plaintext(git, _own(item, ctx)))
         return result(item, FAILED, f"{done}, but decrypting failed (exit {decrypted.code}); check that this machine's key can read it")
     checked = shell(item.get("check"), cwd=path, timeout=timeout)
-    if not checked.ok:
+    if not checked.ok and not item.get("publish"):
         memory.update(decrypt_pending=git.rev("HEAD"), plaintext=_plaintext(git, _own(item, ctx)))
         return result(item, FAILED, f"{done} and decrypted, but the check afterwards failed (exit {checked.code})")
     memory.pop("decrypt_pending", None)
     memory.pop("plaintext", None)
+    if not checked.ok:
+        # The decrypt itself worked, so what the check found is a file saved here that nobody has
+        # published. Retrying the decrypt would never send it; an ordinary run publishes first.
+        return result(item, FAILED, f"{done} and decrypted, but the check afterwards failed (exit {checked.code}); the next run publishes what changed here first")
     return result(item, CHANGED, f"{done} and decrypted; its check passes")
 
 

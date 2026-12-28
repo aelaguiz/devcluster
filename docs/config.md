@@ -60,7 +60,7 @@ Without `publish`, the repo only comes in. A run checks first. If the check fail
 
 With `publish`, this machine's changes go out too. A run publishes, commits every change Git sees (within the repo's own ignore rules), and checks. If the check still fails, the publish missed an edit, so the run stops before pulling anything over it. Otherwise it pulls, pushes and merges with origin the way a [[repo]] does, and decrypts and checks again when origin's commits came in. When this machine and origin changed the same file, the merge conflicts and the run stops with that file named, changing nothing, so the fixer or a person can merge the two versions.
 
-Either way, if the decrypt fails, the next run retries it, unless a decrypted file has changed since, and nothing is published until a decrypt succeeds. No command's output is recorded.
+Either way, if the decrypt fails, the next run retries it, unless a decrypted file has changed since, and nothing is published until a decrypt succeeds. If the decrypt works and only the check after it fails, a file was saved here meanwhile: with `publish`, the next run publishes it first. No command's output is recorded.
 
 ### [[repo]]
 
