@@ -586,6 +586,23 @@ class PublishedSecrets(ClusterTest):
         self.assertState(self.laptop, "secrets", "ok")
         self.assertNoLeak()
 
+    def test_a_file_saved_while_a_sync_decrypts_is_published_by_the_next_run(self):
+        # On December 27 a key file was saved between a run's publish and its last check. Every
+        # run after that retried a decrypt that had worked, and none published the file.
+        once = self.laptop.path(".saved-once")
+        saving = f"[ -e {once} ] || {{ touch {once}; echo LATE=1 > local/app.env; }}"
+        self.world.commit("config", {"cluster.toml": self.cluster("./bin/secrets publish").replace(
+            'decrypt = "./bin/secrets decrypt"', f"decrypt = './bin/secrets decrypt && {{ {saving}; }}'")})
+        self.world.commit("secrets", {"encrypted/new.env.enc": base64.b64encode(b"NEW=1\n").decode()})
+        self.laptop.sync()
+        self.assertState(self.laptop, "secrets", "failed", "the next run publishes what changed here first")
+        self.laptop.sync()
+        self.assertState(self.laptop, "secrets", "changed", "published 1 changed file")
+        self.assertTrue(self.origin_has("app.env", "LATE=1\n"))
+        self.laptop.sync()
+        self.assertState(self.laptop, "secrets", "ok")
+        self.assertNoLeak()
+
     def test_a_failed_decrypt_is_retried_before_anything_is_published(self):
         self.laptop.path(".fail-decrypt").write_text("")
         self.world.commit("secrets", {"encrypted/new.env.enc": base64.b64encode(b"NEW=1\n").decode()})
