@@ -220,7 +220,7 @@ Without this file, or without `command`, nothing here happens and stuck items wa
 | `timeout` | `1800` | Seconds the agent may run before it is stopped |
 | `wait` | `1800` | Seconds before trying again when the agent says someone is still working there. It doubles each time, up to four hours. |
 | `failed_after` | `1800` | Seconds an item may keep failing before the agent looks at it. An item that needs you is handed over on its second run. |
-| `quiet_after` | `1200` | Seconds without a report before the next machine checks on it |
+| `quiet_after` | `1200` | Seconds without a report before the next machine checks on it. If a sync is still running there, it waits until 90 minutes have passed without a report |
 
 Each `[machines.NAME]` table holds what is particular to one machine:
 

@@ -35,6 +35,7 @@ SAVE_TIMEOUT = 300       # seconds for recording a checkout's local files; every
 QUICK = 120              # seconds; an agent that ends sooner without a result never got going
 NOT_TRIES = ("waiting", "no-start")
 KEEP_RUNS = 30 * 86400   # run folders older than this are removed
+SLOW_SYNC = 5400         # seconds without a report before a machine whose sync is still running counts as stuck
 SKILL = engine_root() / "skills" / "devcluster-fixer" / "SKILL.md"
 
 
@@ -401,7 +402,8 @@ class Fixer:
             return self._quiet_notice(name, episode, "and fixer.toml names no ssh target to check it with", "no-ssh")
         if episode.get("unreachable") and self.now < episode.get("next_ssh", 0):
             return self._quiet_notice(name, episode, episode["unreachable"], "unreachable")
-        reach = run_command([_ssh(), *SSH_OPTIONS, target, "true"], timeout=45)
+        # A machine reports when its sync finishes, and on a loaded one that can take most of an hour.
+        reach = run_command([_ssh(), *SSH_OPTIONS, target, "pgrep -f '[-]m devcluster sync' || true"], timeout=45)
         if not reach.ok:
             # Look again every ten minutes, so a machine that wakes up without reporting
             # still gets an agent.
@@ -409,6 +411,8 @@ class Fixer:
             episode["next_ssh"] = self.now + 600
             return self._quiet_notice(name, episode, episode["unreachable"], "unreachable")
         episode.pop("unreachable", None)
+        if reach.out.strip() and self.now - episode["since"] <= SLOW_SYNC:
+            return ItemResult("machine", name, BUSY, f"last reported at {since}; its sync is still running")
         tries = [a for a in episode["attempts"] if a["outcome"] not in NOT_TRIES]
         if len(tries) >= 2 or any(a["outcome"] == "needs-owner" for a in tries) or _stalled(episode):
             episode["given_up"] = "and the fixer couldn't get it reporting again"

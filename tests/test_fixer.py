@@ -748,7 +748,7 @@ class Watch(FixerTest):
         self.server = self.world.machine("server")
         bin_dir = self.laptop.path("fake-bin")
         bin_dir.mkdir()
-        (bin_dir / "ssh").write_text('#!/bin/sh\necho "$*" >> "$HOME/ssh.log"\n[ -e "$HOME/ssh-down" ] && { echo "ssh: connect to host server.invalid port 22: Operation timed out" >&2; exit 255; }\nexit 0\n')
+        (bin_dir / "ssh").write_text('#!/bin/sh\necho "$*" >> "$HOME/ssh.log"\n[ -e "$HOME/ssh-down" ] && { echo "ssh: connect to host server.invalid port 22: Operation timed out" >&2; exit 255; }\n[ -e "$HOME/syncing" ] && echo 4242\nexit 0\n')
         (bin_dir / "ssh").chmod(0o755)
         self.path = f"{bin_dir}:{self.laptop.env()['PATH']}"
         self.ssh = str(bin_dir / "ssh")
@@ -768,6 +768,14 @@ class Watch(FixerTest):
         self.server.sync(now=T0 + 1600)
         self.laptop.sync(now=T0 + 1700, PATH=self.path, DEVCLUSTER_SSH=self.ssh)
         self.assertEqual([i for i in self.laptop.report()["items"] if i["kind"] == "machine"], [])
+
+    def test_a_slow_sync_gets_an_agent_only_after_ninety_minutes(self):
+        self.laptop.path("syncing").touch()
+        self.laptop.sync(now=T0 + 3600, PATH=self.path, DEVCLUSTER_SSH=self.ssh)
+        self.assertState(self.laptop, "server", "busy", "its sync is still running")
+        self.assertEqual(self.runs(self.laptop), [])
+        self.laptop.sync(now=T0 + 5700, PATH=self.path, DEVCLUSTER_SSH=self.ssh)
+        self.assertState(self.laptop, "server", "busy", "an agent has been checking it over SSH")
 
     def test_an_unreachable_machine_sends_one_message_and_no_agent(self):
         self.laptop.path("ssh-down").touch()
